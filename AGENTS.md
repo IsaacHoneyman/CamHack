@@ -54,6 +54,9 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   in flight are fine. Acked packets can't be resent. Nothing is resent automatically.
 - **Acks** take their own route (`ack_route`, destination -> source), which can differ from the
   data route. Defaults to the data route reversed. Acks follow exactly the same rules as data.
+- **Multiple HQs:** later levels have several destinations (`Level.dests`). They are
+  interchangeable: a packet counts once it reaches any HQ, and its ack starts from the HQ it
+  reached. Routes never pass through another HQ. Cats only guarantee a cat-free path to *some* HQ.
 - **Win:** every packet has been acked. Fewer ticks is better.
 - Lost packets are never announced; the player infers them from missing acks. `ack_timeout` is
   only a display hint for when an unacked packet counts as overdue.
@@ -73,10 +76,11 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 ## UI (decided)
 
 - **Fullscreen-only** application. Cartoon look (sprites/palette in `game/ui.py`, `game/sprites.py`).
-  Each level has its own backdrop and messenger bird: 1 park + pigeons, 2 beach + seagulls,
-  3 rainy storm + puffins (cycles for extra levels). Acks have a green halo + "ACK #n" tag, data
-  a "#n" tag, reboot pigeons an amber halo + "REBOOT" tag.
-- **Three levels** (`LEVELS` in `levels.py`), each with a par tick count: finish under par for 3
+  Each level has its own animated backdrop and messenger bird: 1 park + pigeons, 2 beach + seagulls,
+  3 rainy storm + puffins, 4 harbour docks + seagulls, 5 flooded town at sunset + pigeons (cycles
+  for extra levels). Acks have a green halo + "ACK #n" tag, data a "#n" tag, reboot pigeons an
+  amber halo + "REBOOT" tag.
+- **Five levels** (`LEVELS` in `levels.py`; 4 and 5 have 2 and 3 HQs), each with a par tick count: finish under par for 3
   stars, under 1.5x par for 2. Win screen has stars, confetti, Replay and Next Level.
 - A **how-to-play card** shows on launch (H or ? reopens it). Each level opens with a title banner.
 - **Drawing routes (waypoints):** click any person and the route finds the shortest way there
@@ -88,7 +92,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Split:** the Split button on a route copies it and shares its pigeons with the copy (which
   gets selected), so you can drag the copy elsewhere.
 - **Rerouting part of a route:** drag any route's line onto a person and the route bends through
-  them, rejoining the old path as soon as it can (dropping it on a later stop = shortcut).
+  them, rejoining the old path as soon as it can (dropping it on a later stop = shortcut;
+  dropping the way out on a different HQ makes the route finish there).
   Pigeons already on their way that haven't passed the changed bit switch to the new path
   (`Simulation.reroute`). There is deliberately **no automatic detour** around cats: dodging
   them is the player's job. Route rows just show a red "⚠ CAT" badge when a cat sits on them.
@@ -105,8 +110,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   right-click cancels. The target shows a "REBOOT COMING" tag, then REBOOTED! when it lands.
 - **Sound** is synthesized in `game/sfx.py` (no files); M or the Sound button mutes.
 - Controls: click people = draw route · drag a route line = reroute · Split = copy a route · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
-  cancel drawing · H help · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1/2/3 jump to a
-  level · D debug (shows crashed people) · Esc quit.
+  cancel drawing · H help · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
+  level · Ctrl+S skip level (counts as a win) · D debug (shows crashed people) · Esc quit.
 
 ## Code layout
 
@@ -117,7 +122,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 | `edge.py` | `Edge` - two-way link: capacity per tick, cat chance + current cat, packets in transit |
 | `graph.py` | `Graph` - nodes by name + edges |
 | `simulation.py` | `Simulation` - all game rules; `send()`, `step()`, `won` |
-| `levels.py` | `LEVELS` (3 levels with par ticks); node positions are in pixels, UI rescales them |
+| `levels.py` | `LEVELS` (5 levels with par ticks); node positions are in pixels, UI rescales them |
 | `game/ui.py` | `NetworkGameUI` - all drawing, input and animation |
 | `game/sprites.py` | Cartoon people, pigeons and cat sprites |
 | `game/sfx.py` | Synthesized sound effects |
