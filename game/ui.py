@@ -5,7 +5,11 @@ from dataclasses import dataclass, field
 
 import pygame
 
-from game.models import Edge, NetworkGraph, Node, TestPigeon
+from edge import Edge
+from levels import Level
+from node import Node
+from packet import Packet
+from simulation import Simulation
 
 # Color palette — coastal radar / airwave theme
 BG_COLOR = (14, 21, 33)
@@ -25,11 +29,22 @@ ACCENT_AMBER = (248, 190, 72)
 ACCENT_RED = (238, 92, 102)
 
 EDGE_IDLE = (72, 102, 138)
+EDGE_BUSY = (240, 142, 64)
 EDGE_HOVER = (130, 185, 245)
 EDGE_ROUTE = (64, 212, 232)
-EDGE_FAILED = (176, 66, 76)
 
-NODE_RADIUS = 26
+NODE_RADIUS = 25
+
+
+def lerp_colour(
+    a: tuple[int, int, int], b: tuple[int, int, int], t: float
+) -> tuple[int, int, int]:
+    t = max(0.0, min(1.0, t))
+    return (
+        int(a[0] + (b[0] - a[0]) * t),
+        int(a[1] + (b[1] - a[1]) * t),
+        int(a[2] + (b[2] - a[2]) * t),
+    )
 
 
 def dist_point_to_segment(
@@ -42,9 +57,7 @@ def dist_point_to_segment(
     if len_sq == 0:
         return math.hypot(px - x1, py - y1)
     t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
-    proj_x = x1 + t * dx
-    proj_y = y1 + t * dy
-    return math.hypot(px - proj_x, py - proj_y)
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
 
 
 @dataclass
@@ -75,267 +88,249 @@ class Button:
 
 
 @dataclass
-class NetworkUI:
-    """Interactive renderer and controller for the network graph UI."""
+class NetworkGameUI:
+    """Polished coastal-airwave UI wrapped around Isaac's Level and Simulation."""
 
-    graph: NetworkGraph
-    route: list[str] = field(default_factory=list)
-    hovered_node_id: str | None = None
-    hovered_edge_id: str | None = None
-    selected_node_id: str | None = None
-    selected_edge_id: str | None = None
-    pigeons: list[TestPigeon] = field(default_factory=list)
+    level_factory: object
+    level: Level = field(init=False)
+    sim: Simulation = field(init=False)
+    route: list[Node] = field(default_factory=list)
+    hovered_node: Node | None = None
+    hovered_edge: Edge | None = None
+    selected_node: Node | None = None
+    selected_edge: Edge | None = None
+    debug: bool = False
+    over: bool = False
     elapsed: float = 0.0
-    status_message: str = "Click a glowing neighbor to build a route from Ada."
+    status_message: str = ""
+    _bounds: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
 
     def __post_init__(self) -> None:
         pygame.font.init()
-        self.font_title = pygame.font.SysFont("sans", 22, bold=True)
-        self.font_heading = pygame.font.SysFont("sans", 16, bold=True)
+        self.font_big = pygame.font.SysFont("sans", 38, bold=True)
+        self.font_title = pygame.font.SysFont("sans", 21, bold=True)
+        self.font_heading = pygame.font.SysFont("sans", 15, bold=True)
         self.font_body = pygame.font.SysFont("sans", 14)
         self.font_small = pygame.font.SysFont("sans", 12)
         self.font_badge = pygame.font.SysFont("sans", 11, bold=True)
-        self.reset_route()
+        self.reset_level()
 
-    def reset_route(self) -> None:
-        src = self.graph.source_node()
-        self.route = [src.id] if src else []
-        self.selected_node_id = src.id if src else None
-        self.selected_edge_id = None
-        if src:
-            self.status_message = f"Route starts at {src.name}. Click a connected node to extend."
+    def reset_level(self) -> None:
+        self.level = self.level_factory()
+        self.sim = Simulation(
+            self.level.graph,
+            self.level.source,
+            self.level.dest,
+            crash_rate=self.level.crash_rate,
+            latency_threshold=self.level.latency_threshold,
+        )
+        self.route = [self.level.source]
+        self.hovered_node = None
+        self.hovered_edge = None
+        self.selected_node = self.level.source
+        self.selected_edge = None
+        self.over = False
+        self.status_message = (
+            f"Build a route from {self.level.source.name} to {self.level.dest.name}, "
+            "then press Space to launch a pigeon."
+        )
+        self._compute_bounds()
+
+    def clear_route(self) -> None:
+        self.route = [self.level.source]
+        self.status_message = f"Route cleared back to {self.level.source.name}."
+
+    def _compute_bounds(self) -> None:
+        xs = [n.x for n in self.level.graph.nodes.values()]
+        ys = [n.y for n in self.level.graph.nodes.values()]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        self._bounds = (
+            min_x,
+            max(1.0, max_x - min_x),
+            min_y,
+            max(1.0, max_y - min_y),
+        )
+
+    @property
+    def time_left(self) -> float:
+        return max(0.0, self.level.duration - self.sim.time)
 
     def layout_rects(self, width: int, height: int) -> tuple[pygame.Rect, pygame.Rect, pygame.Rect]:
-        top_bar = pygame.Rect(16, 12, width - 32, 56)
-        panel_w = min(310, max(250, int(width * 0.25)))
-        viewport = pygame.Rect(16, 80, width - panel_w - 44, height - 96)
-        inspector = pygame.Rect(viewport.right + 12, 80, panel_w, height - 96)
+        top_bar = pygame.Rect(16, 12, width - 32, 62)
+        panel_w = min(320, max(260, int(width * 0.25)))
+        viewport = pygame.Rect(16, 86, width - panel_w - 44, height - 102)
+        inspector = pygame.Rect(viewport.right + 12, 86, panel_w, height - 102)
         return top_bar, viewport, inspector
 
-    def buttons(self, top_bar: pygame.Rect, inspector: pygame.Rect) -> dict[str, Button]:
-        send_rect = pygame.Rect(top_bar.right - 252, top_bar.y + 11, 126, 34)
-        reset_rect = pygame.Rect(top_bar.right - 116, top_bar.y + 11, 102, 34)
-        can_send = len(self.route) >= 2
+    def buttons(self, top_bar: pygame.Rect, size: tuple[int, int]) -> dict[str, Button]:
+        route_ok = self.sim.valid_route(self.route) and not self.over
+        send_rect = pygame.Rect(top_bar.right - 336, top_bar.y + 14, 122, 34)
+        clear_rect = pygame.Rect(top_bar.right - 204, top_bar.y + 14, 102, 34)
+        restart_rect = pygame.Rect(top_bar.right - 92, top_bar.y + 14, 78, 34)
         btns = {
-            "send": Button(send_rect, "Send Pigeon", enabled=can_send, accent=ACCENT_GREEN),
-            "reset": Button(reset_rect, "Reset Route", enabled=True, accent=ACCENT_AMBER),
+            "send": Button(send_rect, "Send Pigeon", enabled=route_ok, accent=ACCENT_GREEN),
+            "clear": Button(clear_rect, "Clear Route", enabled=not self.over, accent=ACCENT_AMBER),
+            "restart": Button(restart_rect, "Restart", enabled=True, accent=ACCENT_BLUE),
         }
-        if self.selected_node_id or self.selected_edge_id:
-            fail_rect = pygame.Rect(inspector.x + 16, inspector.bottom - 52, inspector.w - 32, 36)
-            can_fail = True
-            if self.selected_node_id:
-                node = self.graph.nodes[self.selected_node_id]
-                if node.role in ("source", "destination"):
-                    can_fail = False
-            btns["toggle_fail"] = Button(
-                fail_rect,
-                "Toggle Failure (F)",
-                enabled=can_fail,
-                accent=ACCENT_RED,
+        if self.over:
+            w, h = size
+            btns["play_again"] = Button(
+                pygame.Rect(w // 2 - 90, h // 2 + 86, 180, 42),
+                "Play Again (R)",
+                enabled=True,
+                accent=ACCENT_GREEN,
             )
         return btns
 
     def node_pos(self, node: Node, viewport: pygame.Rect) -> tuple[float, float]:
-        pad_x = 46
-        pad_y = 46
+        min_x, span_x, min_y, span_y = self._bounds
+        pad_x = 58
+        pad_y = 58
         usable_w = max(1, viewport.w - pad_x * 2)
         usable_h = max(1, viewport.h - pad_y * 2)
-        return (
-            viewport.x + pad_x + node.x * usable_w,
-            viewport.y + pad_y + node.y * usable_h,
-        )
+        nx = (node.x - min_x) / span_x
+        ny = (node.y - min_y) / span_y
+        return (viewport.x + pad_x + nx * usable_w, viewport.y + pad_y + ny * usable_h)
 
     def hit_test(
         self, pos: tuple[int, int], viewport: pygame.Rect
-    ) -> tuple[str | None, str | None]:
+    ) -> tuple[Node | None, Edge | None]:
         mx, my = pos
         if not viewport.collidepoint(mx, my):
             return None, None
 
-        for node in self.graph.nodes.values():
+        for node in self.level.graph.nodes.values():
             nx, ny = self.node_pos(node, viewport)
             if math.hypot(mx - nx, my - ny) <= NODE_RADIUS + 6:
-                return node.id, None
+                return node, None
 
-        best_edge_id: str | None = None
+        best_edge: Edge | None = None
         best_dist = 11.0
-        for edge in self.graph.edges:
-            u = self.graph.nodes[edge.u]
-            v = self.graph.nodes[edge.v]
-            ux, uy = self.node_pos(u, viewport)
-            vx, vy = self.node_pos(v, viewport)
+        for edge in self.level.graph.edges:
+            ux, uy = self.node_pos(edge.node_a, viewport)
+            vx, vy = self.node_pos(edge.node_b, viewport)
             d = dist_point_to_segment(mx, my, ux, uy, vx, vy)
             if d < best_dist:
                 best_dist = d
-                best_edge_id = edge.id
-        return None, best_edge_id
+                best_edge = edge
+        return None, best_edge
 
-    def valid_next_nodes(self) -> set[str]:
-        if not self.route:
+    def valid_next_nodes(self) -> set[Node]:
+        if not self.route or self.route[-1] is self.level.dest or self.over:
             return set()
         tail = self.route[-1]
-        tail_node = self.graph.nodes[tail]
-        if tail_node.role == "destination":
-            return set()
-        valid: set[str] = set()
-        for edge in self.graph.edges_for(tail):
-            if edge.status == "failed":
-                continue
-            other_id = edge.other(tail)
-            if other_id and other_id not in self.route:
-                if self.graph.nodes[other_id].status != "failed":
-                    valid.add(other_id)
-        return valid
+        return {n for n in tail.neighbours() if n not in self.route}
 
-    def route_edges(self) -> set[str]:
-        ids: set[str] = set()
+    def route_edges(self) -> set[Edge]:
+        edges: set[Edge] = set()
         for a, b in zip(self.route, self.route[1:]):
-            edge = self.graph.get_edge(a, b)
-            if edge:
-                ids.add(edge.id)
-        return ids
+            edge = a.edge_to(b)
+            if edge is not None:
+                edges.add(edge)
+        return edges
 
-    def send_test_pigeon(self) -> None:
-        if len(self.route) < 2:
-            self.status_message = "Select at least two connected nodes to send a pigeon."
+    def send_packet(self) -> None:
+        if self.over:
             return
-        self.pigeons.append(TestPigeon(route=list(self.route)))
-        start_name = self.graph.nodes[self.route[0]].name
-        end_name = self.graph.nodes[self.route[-1]].name
-        self.status_message = f"Pigeon dispatched from {start_name} toward {end_name}."
-
-    def toggle_selected_failure(self) -> None:
-        if self.selected_node_id:
-            node = self.graph.nodes[self.selected_node_id]
-            if node.role in ("source", "destination"):
-                self.status_message = "Source and destination nodes stay online."
-                return
-            node.status = "failed" if node.status != "failed" else "healthy"
-            self.status_message = f"{node.name} is now {node.status}."
-        elif self.selected_edge_id:
-            for edge in self.graph.edges:
-                if edge.id == self.selected_edge_id:
-                    edge.status = "failed" if edge.status != "failed" else "healthy"
-                    u_name = self.graph.nodes[edge.u].name
-                    v_name = self.graph.nodes[edge.v].name
-                    self.status_message = f"Airwave {u_name}-{v_name} is now {edge.status}."
-                    break
+        if not self.sim.valid_route(self.route):
+            self.status_message = f"Complete the route to {self.level.dest.name} before sending."
+            return
+        packet = self.sim.send(self.route)
+        if packet is not None:
+            self.status_message = (
+                f"Dispatched pigeon #{packet.number} along {len(self.route) - 1} airwave hops."
+            )
 
     def handle_event(self, event: pygame.event.Event, size: tuple[int, int]) -> None:
-        top_bar, viewport, inspector = self.layout_rects(*size)
-        btns = self.buttons(top_bar, inspector)
+        top_bar, viewport, _ = self.layout_rects(*size)
+        btns = self.buttons(top_bar, size)
 
         if event.type == pygame.MOUSEMOTION:
-            self.hovered_node_id, self.hovered_edge_id = self.hit_test(event.pos, viewport)
+            self.hovered_node, self.hovered_edge = self.hit_test(event.pos, viewport)
         elif event.type == pygame.MOUSEBUTTONDOWN:
             if event.button == 1:
                 for key, btn in btns.items():
                     if btn.enabled and btn.rect.collidepoint(event.pos):
                         if key == "send":
-                            self.send_test_pigeon()
-                        elif key == "reset":
-                            self.reset_route()
-                        elif key == "toggle_fail":
-                            self.toggle_selected_failure()
+                            self.send_packet()
+                        elif key == "clear":
+                            self.clear_route()
+                        elif key in ("restart", "play_again"):
+                            self.reset_level()
                         return
 
-                node_id, edge_id = self.hit_test(event.pos, viewport)
-                if node_id:
-                    self._handle_node_click(node_id)
-                elif edge_id:
-                    self.selected_edge_id = edge_id
-                    self.selected_node_id = None
-            elif event.button == 3:
-                if len(self.route) > 1:
-                    removed = self.graph.nodes[self.route.pop()].name
-                    self.status_message = f"Removed {removed} from route."
+                if self.over:
+                    return
+
+                node, edge = self.hit_test(event.pos, viewport)
+                if node is not None:
+                    self._handle_node_click(node)
+                elif edge is not None:
+                    self.selected_edge = edge
+                    self.selected_node = None
+            elif event.button == 3 and not self.over:
+                self.clear_route()
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_r:
-                self.reset_route()
-            elif event.key == pygame.K_SPACE:
-                self.send_test_pigeon()
-            elif event.key == pygame.K_BACKSPACE and len(self.route) > 1:
-                removed = self.graph.nodes[self.route.pop()].name
-                self.status_message = f"Removed {removed} from route."
-            elif event.key == pygame.K_f:
-                self.toggle_selected_failure()
-
-    def _handle_node_click(self, node_id: str) -> None:
-        self.selected_node_id = node_id
-        self.selected_edge_id = None
-        node = self.graph.nodes[node_id]
-
-        if not self.route:
-            self.route = [node_id]
-            self.status_message = f"Route started at {node.name}."
-            return
-
-        if len(self.route) > 1 and node_id == self.route[-1]:
-            self.route.pop()
-            self.status_message = f"Stepped back from {node.name}."
-            return
-
-        if node_id in self.valid_next_nodes():
-            self.route.append(node_id)
-            if node.role == "destination":
+                self.reset_level()
+            elif event.key == pygame.K_d:
+                self.debug = not self.debug
                 self.status_message = (
-                    f"Route complete ({len(self.route) - 1} hops)! Press Space or Send Pigeon."
+                    "Debug view ON (showing crashed nodes)." if self.debug else "Debug view OFF."
+                )
+            elif event.key == pygame.K_SPACE:
+                self.send_packet()
+            elif event.key == pygame.K_BACKSPACE and not self.over and len(self.route) > 1:
+                removed = self.route.pop()
+                self.status_message = f"Stepped back from {removed.name}."
+
+    def _handle_node_click(self, node: Node) -> None:
+        self.selected_node = node
+        self.selected_edge = None
+
+        if node in self.route:
+            idx = self.route.index(node)
+            if idx == len(self.route) - 1 and idx > 0:
+                self.route.pop()
+                self.status_message = f"Stepped back from {node.name}."
+            else:
+                self.route = self.route[: idx + 1]
+                self.status_message = f"Trimmed route back to {node.name}."
+            return
+
+        if self.route[-1] is not self.level.dest and self.route[-1].edge_to(node) is not None:
+            self.route.append(node)
+            if node is self.level.dest:
+                self.status_message = (
+                    f"Route ready ({len(self.route) - 1} hops)! Press Space or Send Pigeon."
                 )
             else:
                 self.status_message = f"Added {node.name} to route."
         else:
-            self.status_message = f"Inspecting {node.name} ({node.process_time:.1f}s proc time)."
+            self.status_message = f"Inspecting {node.name}."
 
     def update(self, dt: float) -> None:
         self.elapsed += dt
-        for edge in self.graph.edges:
-            edge.active_load = 0
-        for node in self.graph.nodes.values():
-            node.queue_count = 0
-
-        active_pigeons: list[TestPigeon] = []
-        for pigeon in self.pigeons:
-            if pigeon.delivered or pigeon.hop_index >= len(pigeon.route) - 1:
-                continue
-
-            curr_id = pigeon.route[pigeon.hop_index]
-            next_id = pigeon.route[pigeon.hop_index + 1]
-            curr_node = self.graph.nodes[curr_id]
-            edge = self.graph.get_edge(curr_id, next_id)
-            if edge is None or edge.status == "failed" or curr_node.status == "failed":
-                self.status_message = "A pigeon was lost due to a failed node or airwave!"
-                continue
-
-            if pigeon.processing_remaining > 0.0:
-                pigeon.processing_remaining = max(0.0, pigeon.processing_remaining - dt)
-                curr_node.queue_count += 1
-            else:
-                edge.active_load += 1
-                pigeon.edge_progress += dt / max(0.2, edge.travel_time)
-                if pigeon.edge_progress >= 1.0:
-                    pigeon.edge_progress = 0.0
-                    pigeon.hop_index += 1
-                    if pigeon.hop_index >= len(pigeon.route) - 1:
-                        pigeon.delivered = True
-                        dest_name = self.graph.nodes[next_id].name
-                        self.status_message = f"Pigeon delivered to {dest_name}!"
-                        continue
-                    arrived = self.graph.nodes[pigeon.route[pigeon.hop_index]]
-                    pigeon.processing_remaining = arrived.process_time
-            active_pigeons.append(pigeon)
-
-        self.pigeons = active_pigeons
+        if self.over:
+            return
+        self.sim.tick(dt)
+        if self.time_left <= 0:
+            self.over = True
 
     def draw(self, surface: pygame.Surface) -> None:
-        width, height = surface.get_size()
+        size = surface.get_size()
         surface.fill(BG_COLOR)
-        top_bar, viewport, inspector = self.layout_rects(width, height)
-        btns = self.buttons(top_bar, inspector)
+        top_bar, viewport, inspector = self.layout_rects(*size)
+        btns = self.buttons(top_bar, size)
         mouse_pos = pygame.mouse.get_pos()
 
         self._draw_top_bar(surface, top_bar, btns, mouse_pos)
         self._draw_viewport(surface, viewport)
-        self._draw_inspector(surface, inspector, btns, mouse_pos)
+        self._draw_inspector(surface, inspector)
+
+        if self.over:
+            self._draw_game_over(surface, size, btns, mouse_pos)
 
     def _draw_top_bar(
         self,
@@ -347,13 +342,36 @@ class NetworkUI:
         pygame.draw.rect(surface, PANEL_BG, rect, border_radius=10)
         pygame.draw.rect(surface, PANEL_BORDER, rect, width=1, border_radius=10)
 
-        title = self.font_title.render("PIGEON AIRWAVE NETWORK", True, TEXT_PRIMARY)
-        surface.blit(title, (rect.x + 16, rect.y + 8))
+        title = self.font_title.render(
+            f"PIGEON AIRWAVE NETWORK  ·  {self.level.name}", True, TEXT_PRIMARY
+        )
+        surface.blit(title, (rect.x + 16, rect.y + 9))
 
         sub = self.font_small.render(self.status_message, True, ACCENT_CYAN)
-        surface.blit(sub, (rect.x + 16, rect.y + 34))
+        surface.blit(sub, (rect.x + 16, rect.y + 36))
 
-        for key in ("send", "reset"):
+        # Compact live stats pills left of the action buttons
+        stats = [
+            ("TIME", f"{self.time_left:5.1f}s", ACCENT_RED if self.time_left < 15 else ACCENT_CYAN),
+            ("SCORE", str(self.sim.score), ACCENT_AMBER),
+            ("ACKED", f"{self.sim.acked}/{self.sim.sent}", ACCENT_GREEN),
+        ]
+        sx = btns["send"].rect.x - 14
+        for label, val, accent in reversed(stats):
+            pill_w = 88
+            sx -= pill_w
+            if sx < rect.x + 430:
+                break
+            pill_rect = pygame.Rect(sx, rect.y + 11, pill_w, 40)
+            pygame.draw.rect(surface, (15, 23, 36), pill_rect, border_radius=7)
+            pygame.draw.rect(surface, PANEL_BORDER, pill_rect, width=1, border_radius=7)
+            lbl_s = self.font_badge.render(label, True, TEXT_DIM)
+            val_s = self.font_heading.render(val, True, accent)
+            surface.blit(lbl_s, lbl_s.get_rect(centerx=pill_rect.centerx, top=pill_rect.y + 4))
+            surface.blit(val_s, val_s.get_rect(centerx=pill_rect.centerx, top=pill_rect.y + 18))
+            sx -= 8
+
+        for key in ("send", "clear", "restart"):
             btn = btns[key]
             btn.draw(surface, self.font_body, btn.rect.collidepoint(mouse_pos))
 
@@ -364,96 +382,72 @@ class NetworkUI:
         old_clip = surface.get_clip()
         surface.set_clip(viewport)
 
-        # Subtle coordinate grid
         step = 48
         for gx in range(viewport.x + step, viewport.right, step):
             pygame.draw.line(surface, GRID_COLOR, (gx, viewport.y), (gx, viewport.bottom), 1)
         for gy in range(viewport.y + step, viewport.bottom, step):
             pygame.draw.line(surface, GRID_COLOR, (viewport.x, gy), (viewport.right, gy), 1)
 
-        # Coastal wave arcs on the left side as subtle theme cue
-        for r in (120, 180, 240):
+        # Coastal tsunami wave arcs on the left side
+        for r in (120, 185, 250):
             arc_rect = pygame.Rect(viewport.x - r, viewport.centery - r, r * 2, r * 2)
             pygame.draw.arc(surface, (28, 52, 78), arc_rect, -0.7, 0.7, 2)
 
-        route_edge_ids = self.route_edges()
+        route_edges = self.route_edges()
         valid_next = self.valid_next_nodes()
 
-        for edge in self.graph.edges:
-            self._draw_edge(surface, viewport, edge, edge.id in route_edge_ids)
+        for edge in self.level.graph.edges:
+            self._draw_edge(surface, viewport, edge, edge in route_edges)
 
-        for node in self.graph.nodes.values():
-            self._draw_node(surface, viewport, node, node.id in valid_next)
+        for node in self.level.graph.nodes.values():
+            self._draw_node(surface, viewport, node, node in valid_next)
 
-        for pigeon in self.pigeons:
-            self._draw_pigeon(surface, viewport, pigeon)
+        for edge in self.level.graph.edges:
+            for packet in edge.current_packets:
+                self._draw_packet_pigeon(surface, viewport, edge, packet)
 
         surface.set_clip(old_clip)
 
     def _draw_edge(
         self, surface: pygame.Surface, viewport: pygame.Rect, edge: Edge, in_route: bool
     ) -> None:
-        u = self.graph.nodes[edge.u]
-        v = self.graph.nodes[edge.v]
-        ux, uy = self.node_pos(u, viewport)
-        vx, vy = self.node_pos(v, viewport)
+        ux, uy = self.node_pos(edge.node_a, viewport)
+        vx, vy = self.node_pos(edge.node_b, viewport)
+        load_ratio = len(edge.current_packets) / edge.capacity
 
-        is_hovered = edge.id == self.hovered_edge_id
-        is_selected = edge.id == self.selected_edge_id
-
-        if edge.status == "failed":
-            color = EDGE_FAILED
-        elif in_route:
+        if in_route:
             color = EDGE_ROUTE
-        elif is_selected or is_hovered:
+        elif edge is self.selected_edge or edge is self.hovered_edge:
             color = EDGE_HOVER
+        elif load_ratio > 0:
+            color = lerp_colour(EDGE_IDLE, EDGE_BUSY, load_ratio)
         else:
             color = EDGE_IDLE
 
-        width = 2 + min(4, edge.capacity)
+        width = 2 + min(4, edge.capacity) + (2 if in_route else 0)
+        pygame.draw.line(surface, color, (ux, uy), (vx, vy), width)
+
+        # Direction-aware pulses along active route edges
         if in_route:
-            width += 2
-
-        if edge.status == "failed":
-            self._draw_dashed_line(surface, color, (ux, uy), (vx, vy), width=2)
+            for a, b in zip(self.route, self.route[1:]):
+                if a.edge_to(b) is edge:
+                    ax, ay = self.node_pos(a, viewport)
+                    bx, by = self.node_pos(b, viewport)
+                    self._draw_airwave_pulses(surface, (ax, ay), (bx, by), color, fast=True)
+                    break
         else:
-            pygame.draw.line(surface, color, (ux, uy), (vx, vy), width)
-            self._draw_airwave_pulses(surface, (ux, uy), (vx, vy), color, in_route)
+            self._draw_airwave_pulses(surface, (ux, uy), (vx, vy), color, fast=False)
 
-        # Midpoint capacity badge
         mx = (ux + vx) * 0.5
         my = (uy + vy) * 0.5
-        label = f"{edge.active_load}/{edge.capacity}" if edge.active_load else f"cap {edge.capacity}"
-        if edge.status == "failed":
-            label = "DOWN"
-        text = self.font_badge.render(label, True, TEXT_PRIMARY if in_route else TEXT_MUTED)
+        label = f"{len(edge.current_packets)}/{edge.capacity}"
+        text_color = TEXT_PRIMARY if (in_route or load_ratio > 0) else TEXT_MUTED
+        text = self.font_badge.render(label, True, text_color)
         pill = text.get_rect(center=(int(mx), int(my)))
         pill_bg = pill.inflate(10, 6)
         pygame.draw.rect(surface, (16, 24, 38), pill_bg, border_radius=6)
         pygame.draw.rect(surface, color, pill_bg, width=1, border_radius=6)
         surface.blit(text, pill)
-
-    def _draw_dashed_line(
-        self,
-        surface: pygame.Surface,
-        color: tuple[int, int, int],
-        start: tuple[float, float],
-        end: tuple[float, float],
-        width: int = 2,
-        dash_len: float = 10.0,
-    ) -> None:
-        dx = end[0] - start[0]
-        dy = end[1] - start[1]
-        total = math.hypot(dx, dy)
-        if total <= 1:
-            return
-        steps = int(total // (dash_len * 2))
-        for i in range(steps + 1):
-            t0 = (i * 2 * dash_len) / total
-            t1 = min(1.0, ((i * 2 + 1) * dash_len) / total)
-            p0 = (start[0] + dx * t0, start[1] + dy * t0)
-            p1 = (start[0] + dx * t1, start[1] + dy * t1)
-            pygame.draw.line(surface, color, p0, p1, width)
 
     def _draw_airwave_pulses(
         self,
@@ -461,7 +455,7 @@ class NetworkUI:
         start: tuple[float, float],
         end: tuple[float, float],
         color: tuple[int, int, int],
-        in_route: bool,
+        fast: bool,
     ) -> None:
         dx = end[0] - start[0]
         dy = end[1] - start[1]
@@ -471,15 +465,15 @@ class NetworkUI:
         ux, uy = dx / length, dy / length
         nx, ny = -uy, ux
 
-        count = 3 if in_route else 2
-        speed = 0.45 if in_route else 0.22
+        count = 3 if fast else 1
+        speed = 0.45 if fast else 0.18
         for i in range(count):
             t = (self.elapsed * speed + i / count) % 1.0
-            if t < 0.14 or t > 0.86:
+            if t < 0.15 or t > 0.85:
                 continue
             cx = start[0] + dx * t
             cy = start[1] + dy * t
-            span = 6 if in_route else 4
+            span = 6 if fast else 4
             p1 = (cx + nx * span - ux * 3, cy + ny * span - uy * 3)
             p2 = (cx + ux * 3, cy + uy * 3)
             p3 = (cx - nx * span - ux * 3, cy - ny * span - uy * 3)
@@ -491,22 +485,21 @@ class NetworkUI:
         cx, cy = self.node_pos(node, viewport)
         pos = (int(cx), int(cy))
 
-        in_route = node.id in self.route
-        is_hovered = node.id == self.hovered_node_id
-        is_selected = node.id == self.selected_node_id
+        in_route = node in self.route
+        is_hovered = node is self.hovered_node
+        is_selected = node is self.selected_node
 
-        if node.status == "failed":
+        if self.debug and node.is_down:
             ring_color = ACCENT_RED
-        elif node.role == "source":
+        elif node is self.level.source:
             ring_color = ACCENT_GREEN
-        elif node.role == "destination":
+        elif node is self.level.dest:
             ring_color = ACCENT_AMBER
         elif in_route:
             ring_color = ACCENT_CYAN
         else:
             ring_color = ACCENT_BLUE
 
-        # Pulsing ring for valid next routing hops
         if is_valid_next:
             pulse = 4 + int(3 * math.sin(self.elapsed * 5.0))
             pygame.draw.circle(surface, ACCENT_CYAN, pos, NODE_RADIUS + pulse, width=2)
@@ -514,178 +507,217 @@ class NetworkUI:
         if is_selected or is_hovered:
             pygame.draw.circle(surface, TEXT_PRIMARY, pos, NODE_RADIUS + 4, width=2)
 
-        fill_color = (42, 24, 30) if node.status == "failed" else (24, 37, 56)
+        fill_color = (48, 22, 28) if (self.debug and node.is_down) else (24, 37, 56)
         pygame.draw.circle(surface, fill_color, pos, NODE_RADIUS)
         pygame.draw.circle(surface, ring_color, pos, NODE_RADIUS, width=3)
 
-        # Person silhouette inside the node
-        icon_color = ACCENT_RED if node.status == "failed" else TEXT_PRIMARY
-        pygame.draw.circle(surface, icon_color, (pos[0], pos[1] - 7), 6)
-        shoulder_rect = pygame.Rect(pos[0] - 11, pos[1] + 1, 22, 16)
+        # Person silhouette inside node
+        icon_color = ACCENT_RED if (self.debug and node.is_down) else TEXT_PRIMARY
+        pygame.draw.circle(surface, icon_color, (pos[0], pos[1] - 6), 5)
+        shoulder_rect = pygame.Rect(pos[0] - 10, pos[1] + 1, 20, 15)
         pygame.draw.arc(surface, icon_color, shoulder_rect, 0.15, math.pi - 0.15, 3)
 
-        # Role tag above node
-        if node.role in ("source", "destination"):
-            tag = "SRC" if node.role == "source" else "DST"
+        # Role tag above source / destination
+        if node is self.level.source or node is self.level.dest:
+            tag = "SRC" if node is self.level.source else "DST"
             tag_surf = self.font_badge.render(tag, True, BG_COLOR)
             tag_rect = tag_surf.get_rect(center=(pos[0], pos[1] - NODE_RADIUS - 11))
             pygame.draw.rect(surface, ring_color, tag_rect.inflate(8, 4), border_radius=4)
             surface.blit(tag_surf, tag_rect)
 
-        # Name and processing time below node
-        name_surf = self.font_body.render(f"{node.id} · {node.name}", True, TEXT_PRIMARY)
-        name_rect = name_surf.get_rect(center=(pos[0], pos[1] + NODE_RADIUS + 14))
-        surface.blit(name_surf, name_rect)
+        # Queue count badge on top-right of node if packets are waiting
+        if node.current_packets:
+            q_txt = self.font_badge.render(str(len(node.current_packets)), True, BG_COLOR)
+            q_pos = (pos[0] + NODE_RADIUS - 3, pos[1] - NODE_RADIUS + 3)
+            pygame.draw.circle(surface, ACCENT_AMBER, q_pos, 9)
+            surface.blit(q_txt, q_txt.get_rect(center=q_pos))
 
-        proc_text = "DOWN" if node.status == "failed" else f"{node.process_time:.1f}s"
-        proc_color = ACCENT_RED if node.status == "failed" else TEXT_MUTED
-        proc_surf = self.font_badge.render(proc_text, True, proc_color)
-        proc_rect = proc_surf.get_rect(center=(pos[0], pos[1] + NODE_RADIUS + 30))
-        surface.blit(proc_surf, proc_rect)
+        name_surf = self.font_body.render(node.name, True, TEXT_PRIMARY)
+        surface.blit(name_surf, name_surf.get_rect(center=(pos[0], pos[1] + NODE_RADIUS + 14)))
 
-    def _draw_pigeon(
-        self, surface: pygame.Surface, viewport: pygame.Rect, pigeon: TestPigeon
+    def _draw_packet_pigeon(
+        self, surface: pygame.Surface, viewport: pygame.Rect, edge: Edge, packet: Packet
     ) -> None:
-        if pigeon.hop_index >= len(pigeon.route) - 1:
-            return
-        u = self.graph.nodes[pigeon.route[pigeon.hop_index]]
-        v = self.graph.nodes[pigeon.route[pigeon.hop_index + 1]]
-        ux, uy = self.node_pos(u, viewport)
-        vx, vy = self.node_pos(v, viewport)
+        dest = edge.current_packets[packet]
+        start = edge.other(dest)
+        sx, sy = self.node_pos(start, viewport)
+        dx, dy = self.node_pos(dest, viewport)
+        t = edge.progress[packet]
+        px = sx + (dx - sx) * t
+        py = sy + (dy - sy) * t
 
-        t = 0.0 if pigeon.processing_remaining > 0 else pigeon.edge_progress
-        px = ux + (vx - ux) * t
-        py = uy + (vy - uy) * t
+        is_ack = self.sim.is_ack(packet)
+        body_color = ACCENT_GREEN if is_ack else (236, 244, 255)
+        wing_color = (140, 240, 180) if is_ack else (180, 206, 234)
+        flap = math.sin(self.elapsed * 20.0 + packet.number) * 5.0
 
-        # Simple stylized pigeon (body, wing, packet)
-        flap = math.sin(self.elapsed * 18.0) * 5.0
-        pygame.draw.ellipse(surface, (235, 242, 250), (int(px) - 8, int(py) - 5, 16, 10))
+        facing = 1 if dx >= sx else -1
+        pygame.draw.ellipse(surface, body_color, (int(px) - 8, int(py) - 5, 16, 10))
         pygame.draw.polygon(
             surface,
-            (190, 210, 232),
-            [(px - 2, py), (px - 8, py - 8 + flap), (px + 4, py - 2)],
+            wing_color,
+            [
+                (px - 2 * facing, py),
+                (px - 8 * facing, py - 9 + flap),
+                (px + 4 * facing, py - 2),
+            ],
         )
-        # Tiny packet envelope carried underneath
-        pygame.draw.rect(surface, ACCENT_AMBER, (int(px) - 4, int(py) + 3, 8, 5))
+        # Beak + carried packet envelope
+        pygame.draw.polygon(
+            surface,
+            ACCENT_AMBER,
+            [(px + 7 * facing, py - 2), (px + 11 * facing, py), (px + 7 * facing, py + 1)],
+        )
+        if not is_ack:
+            pygame.draw.rect(surface, ACCENT_AMBER, (int(px) - 4, int(py) + 3, 8, 5))
 
-    def _draw_inspector(
-        self,
-        surface: pygame.Surface,
-        rect: pygame.Rect,
-        btns: dict[str, Button],
-        mouse_pos: tuple[int, int],
-    ) -> None:
+    def _draw_inspector(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         pygame.draw.rect(surface, PANEL_BG, rect, border_radius=10)
         pygame.draw.rect(surface, PANEL_BORDER, rect, width=1, border_radius=10)
 
         x = rect.x + 16
-        y = rect.y + 16
+        y = rect.y + 14
+        w = rect.w - 32
 
-        # Route summary card
-        header = self.font_heading.render("ACTIVE ROUTE", True, TEXT_PRIMARY)
-        surface.blit(header, (x, y))
-        y += 26
-
-        route_names = [self.graph.nodes[nid].name for nid in self.route]
-        route_str = " -> ".join(route_names) if route_names else "(none)"
-        y = self._draw_wrapped_text(surface, route_str, self.font_body, ACCENT_CYAN, x, y, rect.w - 32)
-        y += 8
-
-        est_time, min_cap = self._route_metrics()
-        metrics_text = (
-            f"Hops: {max(0, len(self.route) - 1)}   "
-            f"Est. Time: {est_time:.1f}s   "
-            f"Min Cap: {min_cap if min_cap is not None else '-'}"
+        # Active route card
+        surface.blit(self.font_heading.render("ACTIVE ROUTE", True, TEXT_PRIMARY), (x, y))
+        y += 22
+        route_str = " > ".join(n.name for n in self.route)
+        route_color = ACCENT_CYAN if self.sim.valid_route(self.route) else TEXT_MUTED
+        y = self._draw_wrapped_text(surface, route_str, self.font_body, route_color, x, y, w)
+        status_txt = (
+            f"Ready ({len(self.route) - 1} hops)"
+            if self.sim.valid_route(self.route)
+            else f"Extend route to {self.level.dest.name}"
         )
-        m_surf = self.font_small.render(metrics_text, True, TEXT_MUTED)
-        surface.blit(m_surf, (x, y))
-        y += 28
+        surface.blit(self.font_small.render(status_txt, True, TEXT_DIM), (x, y))
+        y += 22
 
         pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 1)
-        y += 16
+        y += 12
 
-        # Selection inspector
-        insp_id_node = self.hovered_node_id or self.selected_node_id
-        insp_id_edge = None if insp_id_node else (self.hovered_edge_id or self.selected_edge_id)
-
-        if insp_id_node and insp_id_node in self.graph.nodes:
-            node = self.graph.nodes[insp_id_node]
-            title = self.font_heading.render(f"PERSON: {node.name} ({node.id})", True, TEXT_PRIMARY)
-            surface.blit(title, (x, y))
-            y += 26
-            lines = [
-                f"Role: {node.role.title()}",
-                f"Status: {node.status.upper()}",
-                f"Processing time: {node.process_time:.1f}s / packet",
-                f"Queued pigeons: {node.queue_count}",
-                f"Airwave links: {len(self.graph.edges_for(node.id))}",
-            ]
-            for line in lines:
-                surface.blit(self.font_body.render(line, True, TEXT_MUTED), (x, y))
-                y += 22
-        elif insp_id_edge:
-            edge = next((e for e in self.graph.edges if e.id == insp_id_edge), None)
-            if edge:
-                u_name = self.graph.nodes[edge.u].name
-                v_name = self.graph.nodes[edge.v].name
-                title = self.font_heading.render(
-                    f"AIRWAVE: {u_name} <-> {v_name}", True, TEXT_PRIMARY
-                )
-                surface.blit(title, (x, y))
-                y += 26
-                lines = [
-                    f"Status: {edge.status.upper()}",
-                    f"Capacity: {edge.active_load} / {edge.capacity} pigeons",
-                    f"Flight time: {edge.travel_time:.1f}s",
-                ]
-                for line in lines:
-                    surface.blit(self.font_body.render(line, True, TEXT_MUTED), (x, y))
-                    y += 22
+        # Ack telemetry
+        surface.blit(self.font_heading.render("DELIVERY TELEMETRY", True, TEXT_PRIMARY), (x, y))
+        y += 22
+        if self.sim.last_ack:
+            num, latency, pts = self.sim.last_ack
+            ack_msg = f"Last Ack #{num}: {latency:.1f}s (+{pts} pts)"
+            surface.blit(self.font_small.render(ack_msg, True, ACCENT_GREEN), (x, y))
         else:
-            title = self.font_heading.render("INSPECTOR", True, TEXT_PRIMARY)
-            surface.blit(title, (x, y))
-            y += 26
+            surface.blit(self.font_small.render("No acknowledgements yet.", True, TEXT_DIM), (x, y))
+        y += 20
+
+        summary = f"Timed out: {self.sim.timed_out}   In flight: {len(self.sim.awaiting_ack)}"
+        surface.blit(self.font_small.render(summary, True, TEXT_MUTED), (x, y))
+        y += 22
+
+        surface.blit(self.font_small.render("Awaiting ACK:", True, TEXT_DIM), (x, y))
+        y += 18
+        waiting = sorted(self.sim.awaiting_ack.items(), key=lambda kv: kv[1])[:6]
+        if not waiting:
+            surface.blit(self.font_small.render("None", True, TEXT_DIM), (x, y))
+            y += 18
+        else:
+            for num, sent_at in waiting:
+                age = self.sim.time - sent_at
+                col = TEXT_PRIMARY if age <= self.level.latency_threshold else EDGE_BUSY
+                bar_w = min(1.0, age / self.sim.ack_timeout)
+                surface.blit(self.font_small.render(f"#{num:<3} {age:4.1f}s", True, col), (x, y))
+                bar_bg = pygame.Rect(x + 86, y + 4, w - 86, 7)
+                pygame.draw.rect(surface, (15, 23, 36), bar_bg, border_radius=3)
+                fill_w = max(2, int(bar_bg.w * bar_w))
+                pygame.draw.rect(
+                    surface, col, pygame.Rect(bar_bg.x, bar_bg.y, fill_w, bar_bg.h), border_radius=3
+                )
+                y += 18
+
+        y += 8
+        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 1)
+        y += 12
+
+        # Node / Edge inspector
+        node = self.hovered_node or self.selected_node
+        edge = None if node else (self.hovered_edge or self.selected_edge)
+        if node is not None:
+            role = (
+                "Source"
+                if node is self.level.source
+                else ("Destination" if node is self.level.dest else "Relay")
+            )
+            surface.blit(self.font_heading.render(f"PERSON: {node.name}", True, TEXT_PRIMARY), (x, y))
+            y += 22
+            info = [
+                f"Role: {role}",
+                f"Queued packets: {len(node.current_packets)}",
+                f"Airwave links: {len(node.edges)}",
+            ]
+            if self.debug:
+                info.append(f"Debug status: {'DOWN' if node.is_down else 'ONLINE'}")
+            for line in info:
+                surface.blit(self.font_small.render(line, True, TEXT_MUTED), (x, y))
+                y += 18
+        elif edge is not None:
             surface.blit(
-                self.font_body.render("Hover or click any person or airwave.", True, TEXT_MUTED),
+                self.font_heading.render(
+                    f"AIRWAVE: {edge.node_a.name} <-> {edge.node_b.name}", True, TEXT_PRIMARY
+                ),
                 (x, y),
             )
-            y += 24
+            y += 22
+            info = [
+                f"Load: {len(edge.current_packets)} / {edge.capacity} pigeons",
+                f"Cat loss chance: {int(edge.fail_chance * 100)}%",
+            ]
+            for line in info:
+                surface.blit(self.font_small.render(line, True, TEXT_MUTED), (x, y))
+                y += 18
 
-        y += 14
-        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 1)
-        y += 16
+        # Controls footer pinned near bottom
+        footer_y = rect.bottom - 104
+        if footer_y > y + 8:
+            pygame.draw.line(surface, PANEL_BORDER, (x, footer_y - 8), (rect.right - 16, footer_y - 8), 1)
+            controls = [
+                "Click node: extend / cut back route",
+                "Right-click: clear route",
+                "Space: send pigeon  |  R: restart",
+                "D: toggle debug node status",
+            ]
+            for i, line in enumerate(controls):
+                surface.blit(self.font_small.render(line, True, TEXT_DIM), (x, footer_y + i * 20))
 
-        ctrl_title = self.font_heading.render("CONTROLS", True, TEXT_PRIMARY)
-        surface.blit(ctrl_title, (x, y))
-        y += 24
-        controls = [
-            "Left-click glowing node: Add hop",
-            "Right-click / Backspace: Undo hop",
-            "Space: Send test pigeon",
-            "R: Reset route",
-            "F: Toggle selected failure",
+    def _draw_game_over(
+        self,
+        surface: pygame.Surface,
+        size: tuple[int, int],
+        btns: dict[str, Button],
+        mouse_pos: tuple[int, int],
+    ) -> None:
+        w, h = size
+        shade = pygame.Surface(size, pygame.SRCALPHA)
+        shade.fill((8, 12, 20, 185))
+        surface.blit(shade, (0, 0))
+
+        card = pygame.Rect(w // 2 - 210, h // 2 - 125, 420, 270)
+        pygame.draw.rect(surface, PANEL_BG, card, border_radius=14)
+        pygame.draw.rect(surface, ACCENT_CYAN, card, width=2, border_radius=14)
+
+        lines = [
+            (self.font_big, "Time's Up!", TEXT_PRIMARY, card.y + 42),
+            (self.font_title, f"Final Score: {self.sim.score}", ACCENT_AMBER, card.y + 98),
+            (
+                self.font_body,
+                f"{self.sim.acked} of {self.sim.sent} packets acknowledged  ·  {self.sim.timed_out} timed out",
+                TEXT_MUTED,
+                card.y + 138,
+            ),
         ]
-        for line in controls:
-            surface.blit(self.font_small.render(line, True, TEXT_MUTED), (x, y))
-            y += 20
+        for font, text, col, cy in lines:
+            surf = font.render(text, True, col)
+            surface.blit(surf, surf.get_rect(center=(w // 2, cy)))
 
-        if "toggle_fail" in btns:
-            btn = btns["toggle_fail"]
-            btn.draw(surface, self.font_body, btn.rect.collidepoint(mouse_pos))
-
-    def _route_metrics(self) -> tuple[float, int | None]:
-        if len(self.route) < 2:
-            return 0.0, None
-        total_time = 0.0
-        min_cap: int | None = None
-        for idx, (a, b) in enumerate(zip(self.route, self.route[1:])):
-            edge = self.graph.get_edge(a, b)
-            if edge:
-                total_time += edge.travel_time
-                min_cap = edge.capacity if min_cap is None else min(min_cap, edge.capacity)
-            if idx > 0:
-                total_time += self.graph.nodes[a].process_time
-        return total_time, min_cap
+        if "play_again" in btns:
+            btn = btns["play_again"]
+            btn.draw(surface, self.font_heading, btn.rect.collidepoint(mouse_pos))
 
     def _draw_wrapped_text(
         self,
