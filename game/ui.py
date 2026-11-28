@@ -274,7 +274,8 @@ class NetworkGameUI:
         self.egg_buffer = ""       # letters typed towards the easter egg code
         self.love_until = -1.0     # sigeon pex mode is on while elapsed < this
         self.hearts: list[dict] = []
-        self._egg_card: tuple | None = None  # (viewport height, polaroid surface)
+        self._egg_card: tuple | None = None  # (screen size, full-screen easter egg art)
+        self._big_font = pygame.font.SysFont(["comicsansms", "dejavusans", "verdana", "sans"], 120, bold=True)
         self._tag_cache: dict[tuple, pygame.Surface] = {}  # pigeon number tags
         self._splice_cache: dict[tuple, list[Node] | None] = {}  # reroute previews
         self._cursor: int | None = None    # system cursor we last set
@@ -891,6 +892,8 @@ class NetworkGameUI:
         return btns
 
     def handle_event(self, event: pygame.event.Event, size: tuple[int, int]) -> None:
+        if self.love_active:
+            return  # sigeon pex: the game is unplayable until it's over
         if self.show_help:
             if event.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN):
                 self.show_help = False
@@ -1115,15 +1118,12 @@ class NetworkGameUI:
         return len(buf) >= 6
 
     def _sigeon_pex(self, viewport: pygame.Rect) -> None:
+        """Take over the whole screen for LOVE_SECONDS: the game can't be played
+        until it ends (Esc still quits, handled in main.py)."""
         self.love_until = self.elapsed + LOVE_SECONDS
-        if self._egg_polaroid(viewport.h) is None:  # no image.png: fall back to a popup
-            self._popup("SIGEON PEX", HEART_PINK, ("pt", viewport.center), big=True, dur=3.0)
+        self.drag = None
         self.status_message = "Sigeon pex! Love is in the airwaves."
         self.sfx.play("win")
-        for node in self.level.graph.nodes.values():
-            x, y = self.node_pos(node, viewport)
-            for _ in range(6):
-                self._spawn_heart(x + random.uniform(-20, 20), y - 20)
 
     def _spawn_heart(self, x: float, y: float) -> None:
         self.hearts.append({
@@ -1133,53 +1133,79 @@ class NetworkGameUI:
             "colour": random.choice([HEART_PINK, HEART_RED, (255, 196, 220)]),
         })
 
-    def _egg_polaroid(self, vp_h: int) -> pygame.Surface | None:
-        """image.png framed as a polaroid captioned SIGEON PEX, sized to the map."""
-        if self._egg_card is not None and self._egg_card[0] == vp_h:
+    @property
+    def love_active(self) -> bool:
+        return self.elapsed < self.love_until
+
+    def _egg_backdrop(self, size: tuple[int, int]) -> pygame.Surface:
+        """Full-screen easter egg art: image.png blurred and zoomed to cover the screen,
+        pink-tinted, with the whole picture full-height in the middle. Cached per size."""
+        if self._egg_card is not None and self._egg_card[0] == size:
             return self._egg_card[1]
+        w, h = size
+        art = pygame.Surface(size)
+        art.fill((255, 150, 190))
         try:
             photo = pygame.image.load(str(EGG_IMAGE)).convert()
         except (pygame.error, FileNotFoundError):
-            self._egg_card = (vp_h, None)
-            return None
-        ph = int(vp_h * 0.55)
-        pw = int(photo.get_width() * ph / photo.get_height())
-        photo = pygame.transform.smoothscale(photo, (pw, ph))
-        border, caption_h = 14, 54
-        card = pygame.Surface((pw + border * 2, ph + border + caption_h), pygame.SRCALPHA)
-        pygame.draw.rect(card, (252, 248, 240), card.get_rect(), border_radius=6)
-        pygame.draw.rect(card, OUTLINE, card.get_rect(), width=3, border_radius=6)
-        card.blit(photo, (border, border))
-        pygame.draw.rect(card, OUTLINE, (border - 1, border - 1, pw + 2, ph + 2), width=2)
-        text = self.font_title.render("SIGEON PEX", True, HEART_RED)
-        tx = card.get_width() // 2 - text.get_width() // 2 - 14
-        ty = border + ph + caption_h // 2 - text.get_height() // 2
-        card.blit(text, (tx, ty))
-        draw_heart(card, HEART_PINK, (tx + text.get_width() + 18, ty + text.get_height() / 2 - 2), 9)
-        self._egg_card = (vp_h, card)
-        return card
+            photo = None
+        if photo is not None:
+            pw, ph = photo.get_size()
+            cover = max(w / pw, h / ph)
+            bg = pygame.transform.smoothscale(photo, (max(1, int(pw * cover / 12)), max(1, int(ph * cover / 12))))
+            bg = pygame.transform.smoothscale(bg, (int(pw * cover), int(ph * cover)))  # cheap blur
+            art.blit(bg, bg.get_rect(center=(w // 2, h // 2)))
+            tint = pygame.Surface(size, pygame.SRCALPHA)
+            tint.fill((255, 90, 160, 110))
+            art.blit(tint, (0, 0))
+            fit = h * 0.86 / ph
+            main = pygame.transform.smoothscale(photo, (int(pw * fit), int(ph * fit)))
+            frame = main.get_rect(center=(w // 2, h // 2 + h * 0.03)).inflate(20, 20)
+            pygame.draw.rect(art, OUTLINE, frame.move(8, 10), border_radius=10)
+            pygame.draw.rect(art, (252, 248, 240), frame, border_radius=10)
+            art.blit(main, main.get_rect(center=frame.center))
+        self._egg_card = (size, art)
+        return art
 
-    def _draw_egg_image(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
+    def _draw_love_takeover(self, surface: pygame.Surface) -> None:
+        """Sigeon pex: cover the entire screen until love mode ends."""
+        w, h = surface.get_size()
         left = self.love_until - self.elapsed
-        if left <= 0:
-            return
-        card = self._egg_polaroid(vp.h)
-        if card is None:
-            return
         age = LOVE_SECONDS - left
-        scale = max(0.05, ease_out_back(min(1.0, age / 0.35)))
-        angle = math.sin(self.elapsed * 1.6) * 4
-        img = pygame.transform.rotozoom(card, angle, scale)
-        img.set_alpha(int(255 * min(1.0, left / 1.0)))
-        cx, cy = vp.centerx, vp.centery + math.sin(self.elapsed * 2.2) * 6
-        shadow = pygame.Surface(img.get_size(), pygame.SRCALPHA)
-        shadow.fill((0, 0, 0, int(70 * min(1.0, left))))
-        shadow.blit(img, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-        surface.blit(shadow, shadow.get_rect(center=(cx + 8, cy + 10)))
-        surface.blit(img, img.get_rect(center=(cx, cy)))
+        surface.blit(self._egg_backdrop((w, h)), (0, 0))
 
-    def _draw_hearts(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
-        if self.elapsed < self.love_until and random.random() < 0.12:
+        # Hearts rising across the whole screen
+        if random.random() < 0.6:
+            self._spawn_heart(random.uniform(0, w), h + 10)
+            self.hearts[-1]["life"] = random.uniform(3.0, 5.0)
+            self.hearts[-1]["vy"] = random.uniform(-260, -160)
+            self.hearts[-1]["size"] = random.uniform(12, 30)
+        self._draw_hearts(surface, None)
+
+        # Giant title, bouncing in then pulsing
+        pop = ease_out_back(min(1.0, age / 0.45))
+        beat = 1 + 0.06 * math.sin(self.elapsed * 8)
+        title = self._big_font.render("SIGEON PEX", True, HEART_RED)
+        outline = self._big_font.render("SIGEON PEX", True, OUTLINE)
+        card = pygame.Surface((title.get_width() + 16, title.get_height() + 16), pygame.SRCALPHA)
+        for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4), (6, 7)):
+            card.blit(outline, (8 + dx, 8 + dy))
+        card.blit(title, (8, 8))
+        card = pygame.transform.rotozoom(card, math.sin(self.elapsed * 2.4) * 5, max(0.05, pop * beat))
+        surface.blit(card, card.get_rect(center=(w // 2, int(h * 0.13))))
+        for side in (-1, 1):
+            draw_heart(surface, HEART_PINK, (w // 2 + side * (card.get_width() // 2 + 50), h * 0.13), 30 * beat)
+
+        # Countdown
+        msg = self.font_title.render(f"Game resumes in {max(1, math.ceil(left))}...", True, (255, 255, 255))
+        pill = msg.get_rect(center=(w // 2, int(h * 0.94))).inflate(36, 16)
+        pygame.draw.rect(surface, OUTLINE, pill.move(0, 4), border_radius=18)
+        pygame.draw.rect(surface, HEART_RED, pill, border_radius=18)
+        pygame.draw.rect(surface, OUTLINE, pill, width=3, border_radius=18)
+        surface.blit(msg, msg.get_rect(center=pill.center))
+
+    def _draw_hearts(self, surface: pygame.Surface, vp: pygame.Rect | None) -> None:
+        if vp is not None and self.elapsed < self.love_until and random.random() < 0.12:
             nodes = list(self.level.graph.nodes.values())
             x, y = self.node_pos(random.choice(nodes), vp)
             self._spawn_heart(x + random.uniform(-24, 24), y - 24)
@@ -1236,18 +1262,20 @@ class NetworkGameUI:
             self._draw_game_over(surface, size, btns, mouse_pos)
         if self.show_help:
             self._draw_help(surface, size)
+        if self.love_active:
+            self._draw_love_takeover(surface)
         self._update_cursor(btns, mouse_pos)
 
     def _update_cursor(self, btns: dict, mouse_pos: tuple[int, int]) -> None:
         """Own the system pointer: a hand over anything clickable, the normal arrow
         everywhere else. Re-applied every second so a pointer shape changed by the
         OS/window system (e.g. while drawing a route) can never stay stuck."""
-        clickable = not self.show_help and (
+        clickable = not self.show_help and not self.love_active and (
             any(b.enabled and b.rect.collidepoint(mouse_pos) for b in btns.values())
             or (not self.over and (self.hovered_node or self.hover_cat or self.hover_lane
                                    or self.drag is not None)))
         want = pygame.SYSTEM_CURSOR_HAND if clickable else pygame.SYSTEM_CURSOR_ARROW
-        if self.reboot_mode and not self.over and not self.show_help:
+        if self.reboot_mode and not self.over and not self.show_help and not self.love_active:
             want = pygame.SYSTEM_CURSOR_CROSSHAIR
         if want != self._cursor or self.elapsed - self._cursor_set_at > 1.0:
             try:
@@ -1335,7 +1363,6 @@ class NetworkGameUI:
         self._draw_drag(surface, vp, under=False)
         self._draw_hints(surface, vp)
         self._draw_particles(surface, vp)
-        self._draw_egg_image(surface, vp)
         self._draw_hearts(surface, vp)
         self._draw_popups(surface, vp)
         self._draw_cursor_tip(surface, vp)
