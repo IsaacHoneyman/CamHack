@@ -30,6 +30,24 @@ BIRD_SPECIES: dict[str, dict] = {
         "beak": (246, 104, 52), "legs": (250, 122, 52),
         "ack": {"wing": (52, 168, 100), "body": (40, 96, 70), "head": (40, 96, 70)},
     },
+    "robin": {
+        "body": (150, 112, 80), "chest": (240, 112, 64), "wing": (118, 86, 60),
+        "head": (150, 112, 80), "face": (240, 112, 64), "tail": (104, 76, 54),
+        "beak": (70, 56, 46), "legs": (150, 104, 80),
+        "ack": {"body": (96, 176, 120), "head": (96, 176, 120), "wing": (56, 150, 96)},
+    },
+    "pelican": {
+        "body": (246, 246, 240), "chest": (255, 255, 252), "wing": (214, 218, 224),
+        "wing_tip": (44, 46, 58), "tail": (226, 228, 232), "head": (250, 248, 236),
+        "beak": (252, 204, 92), "pouch": (246, 150, 84), "legs": (240, 160, 70),
+        "ack": {"wing": (98, 206, 140), "body": (220, 248, 230)},
+    },
+    "duck": {
+        "body": (196, 196, 204), "chest": (152, 88, 60), "wing": (160, 156, 164),
+        "bars": (60, 96, 210), "neck": ((250, 250, 250), (250, 250, 250)),
+        "head": (40, 132, 84), "tail": (60, 60, 70), "beak": (248, 206, 60), "legs": (246, 150, 50),
+        "ack": {"body": (150, 226, 170), "wing": (64, 182, 112)},
+    },
 }
 
 
@@ -441,8 +459,10 @@ class CartoonSpriteBank:
             pygame.draw.arc(surf, pal["neck"][1], (46, 24, 20, 22), -0.9, 1.2, 4)
 
         pygame.draw.circle(surf, head_col, (64, 26), 13)
-        if pal.get("face"):  # puffin's white face patch
+        if pal.get("face"):  # puffin's white face patch / robin's red face
             pygame.draw.ellipse(surf, pal["face"], (60, 18, 16, 16))
+        if species == "pelican":  # little tuft on the crown
+            pygame.draw.lines(surf, OUTLINE, False, [(58, 15), (55, 8), (62, 13)], 3)
         pygame.draw.circle(surf, OUTLINE, (64, 26), 13, 4)
 
         if species == "puffin":  # big striped triangular bill
@@ -451,8 +471,20 @@ class CartoonSpriteBank:
             pygame.draw.line(surf, (252, 206, 70), (77, 19), (77, 33), 3)
             pygame.draw.line(surf, (70, 80, 96), (74, 18), (74, 34), 3)
             pygame.draw.polygon(surf, OUTLINE, beak, 3)
+        elif species == "pelican":  # long bill with a big orange pouch underneath
+            pouch = [(74, 28), (94, 30), (86, 41), (77, 38)]
+            pygame.draw.polygon(surf, pal["pouch"], pouch)
+            pygame.draw.polygon(surf, OUTLINE, pouch, 3)
+            bill = [(74, 22), (95, 27), (94, 31), (74, 29)]
+            pygame.draw.polygon(surf, pal["beak"], bill)
+            pygame.draw.polygon(surf, OUTLINE, bill, 3)
+        elif species == "duck":  # flat rounded bill
+            bill = pygame.Rect(73, 22, 18, 9)
+            pygame.draw.rect(surf, pal["beak"], bill, border_radius=4)
+            pygame.draw.rect(surf, OUTLINE, bill, 3, border_radius=4)
+            pygame.draw.circle(surf, OUTLINE, (84, 24), 1)
         else:
-            beak = [(75, 23), (89, 27), (75, 31)]
+            beak = [(75, 23), (89, 27), (75, 31)] if species != "robin" else [(75, 24), (86, 27), (75, 30)]
             pygame.draw.polygon(surf, pal["beak"], beak)
             if species == "seagull":
                 pygame.draw.circle(surf, (226, 60, 60), (83, 28), 2)

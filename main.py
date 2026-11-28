@@ -9,9 +9,9 @@ FPS = 60
 
 
 def run_game(max_frames: int | None = None) -> None:
-    """Initialize Pygame and run the Pigeon Airwave Network loop."""
+    """Initialize Pygame and run the Pigeon Loss loop."""
     pygame.init()
-    pygame.display.set_caption("Pigeon Airwave Network")
+    pygame.display.set_caption("Pigeon Loss")
     screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)  # fullscreen at native resolution
     clock = pygame.time.Clock()
 

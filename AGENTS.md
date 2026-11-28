@@ -1,4 +1,4 @@
-# Pigeon Airwave Network (CamHack hackathon project)
+# Pigeon Loss (CamHack hackathon project)
 
 Shared context for every AI agent (Claude, Gemini, Codex, ...) and human on the team.
 Keep this file up to date when a decision changes. `CLAUDE.md` and `GEMINI.md` just import it.
@@ -85,9 +85,10 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 ## UI (decided)
 
 - **Fullscreen-only** application. Cartoon look (sprites/palette in `game/ui.py`, `game/sprites.py`).
-  Each level has its own animated backdrop and messenger bird (`Level.theme`): 1 park + pigeons,
-  2 beach + seagulls, 3 rainy storm + puffins, 4 harbour docks + seagulls, 5 flooded town at
-  sunset + pigeons; the tutorial uses the park. Acks have a green halo + "ACK #n" tag, data a "#n" tag, reboot pigeons an
+  Each level has its own animated backdrop (`Level.theme`) and its own messenger bird
+  (`Level.bird`): tutorial park + pigeons, 1 park + robins, 2 beach + seagulls, 3 rainy storm +
+  puffins, 4 container port (ships, container stacks, gantry cranes) + pelicans, 5 flooded town
+  at sunset (lighthouse on a flat islet) + ducks. Acks have a green halo + "ACK #n" tag, data a "#n" tag, reboot pigeons an
   amber halo + "REBOOT" tag.
 - **Tutorial + five levels** (`LEVELS` in `levels.py`; 4 and 5 have 2 and 3 HQs), each with a par tick count: finish under par for 3
   stars, under 1.5x par for 2. Win screen has stars, confetti, Replay and Next Level.
@@ -95,16 +96,28 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   the map teaches one mechanic at a time and waits for the player to do it, with a pulsing ring +
   arrow on what to use: welcome, draw a route (click HQ), way back (click HQ again), Send, Step
   (batches), first ACK, a cat (drag the route around it), a short-stay cat (halt the person
-  sending into it), resend (pick a chip + Send), a crash
+  sending into it), resend (Send resends the oldest un-acked), a crash
   (R + click them), finish. Its map has **no random cats or crashes**: the script in
   `game/tutorial.py` places its two cats and one crash itself (`Simulation.place_cat` /
-  `Simulation.crash`), so it plays out the same every time. The win screen waits for the last
+  `Simulation.crash`), so it plays out the same every time. It is **strict**: each lesson only
+  allows the action it teaches (`Tutorial.blocked`; e.g. only clicking HQ, only Send, only
+  halting the right person). Anything else is refused with a bonk, the card shakes and a red
+  "Not yet!" note says what to do. The last lesson is free play. The win screen waits for the last
   lesson. "Skip tutorial" on the card (or Ctrl+S) jumps to Level 1.
-- A **how-to-play card** shows on launch when not starting on the tutorial (? reopens it). Each level opens with a title banner.
+- No side panel and no how-to-play card: the map fills the screen under the top bar. Each level
+  opens with a title banner. Top-bar buttons show a **tooltip** (name, key, what it does) on hover.
 - **Drawing routes (waypoints):** click any person and the route finds the shortest way there
   (dashed preview while you hover). Click HQ to finish the trip out; then click HQ again for the
   same way back, or click people to choose a different way home and finish on You. Each finished
-  round trip becomes a route with its own colour and pigeon count (+/- or mouse wheel, x to delete).
+  round trip becomes a route with its own colour; each Send sends up to 5 pigeons per route.
+  Click a route's line to select it: a red "✕ Delete Route n" button appears where you clicked
+  (Delete or X does the same; right-click deselects).
+- **Route limits** (`Level.route_limit`, `Level.routes_per_line`): at most `nodes // 4 + 1` routes
+  per level (tutorial and 1: 2, level 2: 3, 3 and 4: 4, 5: 5; `max_routes` overrides) and at most
+  4 **lanes** on any one line, where each route's way out and its ACK way back are a lane each (so
+  two "same way back" routes fill a line). Drawing finds its way round full lines (going out it
+  prefers lines with room for the ACKs too); a way back or drag that would overfill a line is
+  refused. The top bar shows ROUTES used/allowed.
 - **Route lanes on the map:** every route is drawn as two outlined lanes side by side in its
   colour: its sender lane and its **ACK lane** (white chevrons pointing home), always shown, even
   when the ACKs come back the same way. Both are the same thickness (14px on a quiet line).
@@ -112,19 +125,15 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   lanes through it, the thinner they all get (down to 3px), so busy lines don't clutter.
 - **Separate ACK routes:** dragging an ACK lane reroutes only the ACKs (the sender stays put);
   dragging a sender lane leaves a separate ACK route alone (with "same way back" the ACKs follow
-  it). A separate ACK route gets its own panel row under its sender ("Route 1 ACKs": Redraw,
-  x = back to "same way back"). Clicking a route's "←" line also draws it an ACK route. Backspace undoes, right-click on water cancels.
-- **Split:** the Split button on a route copies it and shares its pigeons with the copy (which
-  gets selected), so you can drag the copy elsewhere.
+  it). Backspace undoes, right-click on water cancels.
 - **Rerouting part of a route:** drag any route's line onto a person and the route bends through
   them, rejoining the old path as soon as it can (dropping it on a later stop = shortcut;
   dropping the way out on a different HQ makes the route finish there).
   Pigeons already on their way that haven't passed the changed bit switch to the new path
   (`Simulation.reroute`). There is deliberately **no automatic detour** around cats: dodging
-  them is the player's job. Route rows just show a red "⚠ CAT" badge when a cat sits on them.
+  them is the player's job.
 - **Send** (Space) sends each route its count of unacked pigeons (never-sent first, then oldest,
-  i.e. it resends). **Pigeon chips** in the panel show each packet (new / sent / at HQ / home, red
-  ring = overdue); click chips to pick specific ones and Send sends only those.
+  i.e. it resends).
 - **Cats:** a cat leaps out of the sea onto a line when it arrives (meow + "!"), sits there with
   paw dots counting its ticks left while the line glows red, pounces on pigeons ("CHOMP!",
   feathers, screen shake) and hops back into the sea when done.
@@ -136,9 +145,13 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Halt:** press H (or the top-bar Halt button, which turns into Cancel), then click a person:
   a red HALT sign shows over them (with "x2", "x3"... when halts are stacked) until it runs out.
   Halt them again to add a step. H again or right-click leaves halt mode.
-- **Sound** is synthesized in `game/sfx.py` (no files); M or the Sound button mutes.
-- Controls: click people = draw route · drag a route line = reroute · Split = copy a route · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
-  cancel drawing · H then click a person = halt them for a step · ? help · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
+- **Sound** is synthesized in `game/sfx.py` (no files): plucked/woodblock/marimba tones, filtered
+  noise for wings and chomps, a formant meow; no raw square waves. M or the Sound button mutes.
+- **Scenery** (backdrops) is placed with `NetworkGameUI._scatter`: every piece has a footprint of
+  circles that must stay inside the map, clear of people's whole bodies and the links, and clear
+  of all other scenery, so nothing overlaps or gets cut off at the edge.
+- Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
+  cancel drawing · H then click a person = halt them for a step · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
   level · 0 or T tutorial · Ctrl+S skip level (counts as a win) · D debug (shows crashed people) · Esc quit.
 
 ## Code layout

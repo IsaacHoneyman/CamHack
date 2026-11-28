@@ -34,8 +34,8 @@ LESSONS = [
            "Each message that reaches {hq} sends a receipt home: an ACK. Click {hq} again so "
            "the ACKs come back the same way."),
     Lesson("send", "Send pigeons",
-           "Press Space (or the Send button) to launch pigeons down your route. "
-           "The + / - on your route sets how many go each time you send."),
+           "Press Space (or the Send button) to launch a batch of pigeons down your route. "
+           "Each Send launches up to {per_send} per route."),
     Lesson("step", "Step time forward",
            "The game is turn-based: press Enter (or Step) to move one tick. Pigeons hop one line "
            "per tick, and each person finishes their whole batch before passing anything on "
@@ -52,15 +52,15 @@ LESSONS = [
            "paw dots): not worth a detour. Press H (or Halt), then click {halt_from}: they hold "
            "their pigeons for one step instead of flying them into the cat. Then Step until the cat leaves."),
     Lesson("resend", "Resend lost pigeons",
-           "Lost pigeons are never announced: you only notice a missing ACK. Click a chip in the "
-           "PIGEONS panel that isn't green yet, then press Send to send that one again."),
+           "Lost pigeons are never announced: you only notice a missing ACK. Once every pigeon "
+           "is out, Send resends the oldest ones still waiting for an ACK. Press Send to resend."),
     Lesson("crash", "{crashed} has crashed!",
            "Crashed people look like they're buffering forever, and pigeons flying into them are "
            "lost. Press R (or Reboot), then click {crashed} to send them a reboot pigeon. "
            "(On real levels nobody tells you who crashed!)"),
     Lesson("finish", "Bring them all home",
            "That's every mechanic! Keep sending and stepping until all {total} ACKs are home. "
-           "Tip: Split copies a route so you can send down two at once."),
+           "Tip: you can have {routes} routes here, so draw a second one to send down both at once."),
 ]
 
 CAT_HOLD_TICKS = 3  # the lesson's cat keeps at least this many ticks left until you dodge it
@@ -79,6 +79,8 @@ class Tutorial:
         self.halt_from = None       # ...and the person sending into it
         self.halted_once = False    # the player halted them
         self._next_pressed = False
+        self.nudge_text = ""        # why the last thing the player tried was blocked...
+        self.nudged_at = -99.0      # ...and when (ui.elapsed), for the card's shake
 
     # ---- what the UI shows
 
@@ -98,6 +100,8 @@ class Tutorial:
             total=level.num_packets,
             halt_from=self.halt_from.name if self.halt_from is not None else "them",
             halt_to=self.halt_cat.other(self.halt_from).name if self.halt_cat is not None else "",
+            routes=level.route_limit,
+            per_send=min(5, level.num_packets),
         )
 
     @property
@@ -109,7 +113,7 @@ class Tutorial:
         return self._fmt(self.lesson.text)
 
     def highlights(self) -> list[tuple]:
-        """What to point at: ("node", n), ("button", key), ("chips",) or ("cat", edge)."""
+        """What to point at: ("node", n), ("button", key) or ("cat", edge)."""
         if self.finished:
             return []
         ui, key = self.ui, self.lesson.key
@@ -126,14 +130,65 @@ class Tutorial:
                 return [("button", "step")]
             return [("cat", self.halt_cat), ("node", self.halt_from) if ui.halt_mode else ("button", "halt")]
         if key == "resend":
-            return [("chips",)]
+            return [("button", "send")]
         if key == "crash" and self.crashed is not None:
             if self.crashed.reboot_pending:  # reboot pigeon sent: now step until it lands
                 return [("button", "step")]
             return [("node", self.crashed)] if ui.reboot_mode else [("button", "reboot")]
         return []
 
-    # ---- input
+    # ---- input: the tutorial only lets you do what the current lesson asks
+
+    def blocked(self, action: str, node=None) -> str | None:
+        """Why the player can't do `action` right now, or None to let it through.
+
+        Actions: "draw" (click `node` to draw a route), "send", "step", "drag" (grab a
+        route's line), "delete", "undo" (Backspace / cancel drawing), "halt_mode",
+        "halt" (`node`), "reboot_mode", "reboot" (`node`). Everything is allowed once
+        the last lesson (free play) starts."""
+        if self.finished:
+            return None
+        key, hq = self.lesson.key, self.ui.level.dest.name
+        if key == "welcome":
+            return "Read this first, then press Next (or Enter)."
+        if key == "route":
+            if action == "draw" and node is self.ui.level.dest:
+                return None
+            return f"Click {hq} - the route finds its own way there."
+        if key == "way_back":
+            if action == "draw" and node is self.ui.level.dest:
+                return None
+            return f"Click {hq} again, so the ACKs come back the same way."
+        if key in ("send", "resend"):
+            return None if action == "send" else "Press Space (or Send) to launch your pigeons."
+        if key in ("step", "ack"):
+            return None if action == "step" else "Press Enter (or Step) to move time on."
+        if key == "cat":
+            return None if action == "drag" else \
+                "Drag your route's thick line onto another person to go round the cat."
+        if key == "halt" and self.halt_from is not None:
+            who = self.halt_from.name
+            if self.halted_once:
+                return None if action == "step" else "Now Step (Enter) until the cat leaves."
+            if action == "halt_mode" or (action == "halt" and node is self.halt_from):
+                return None
+            if action == "halt":
+                return f"Halt {who}: they're the one sending pigeons into the cat."
+            return f"Press H (or Halt), then click {who}."
+        if key == "crash" and self.crashed is not None:
+            who = self.crashed.name
+            if self.crashed.reboot_pending:
+                return None if action == "step" else "Now Step (Enter) until the reboot pigeon lands."
+            if action == "reboot_mode" or (action == "reboot" and node is self.crashed):
+                return None
+            if action == "reboot":
+                return f"It's {who} who crashed: reboot them."
+            return f"Press R (or Reboot), then click {who}."
+        return None
+
+    def nudge(self, why: str) -> None:
+        self.nudge_text = why
+        self.nudged_at = self.ui.elapsed
 
     def next_pressed(self) -> bool:
         """Next button / Enter on an info card. Returns True if it was used."""

@@ -51,7 +51,7 @@ POUNCE_SECONDS = 0.8           # cat leaping at a pigeon and back
 POPUP_SECONDS = 1.3
 
 EGG_IMAGE = Path(__file__).resolve().parent.parent / "image.png"
-TUTORIAL_CARD_SPACE = 190  # map space kept free at the bottom for the tutorial's lesson card
+TUTORIAL_CARD_SPACE = 215  # map space kept free at the bottom for the tutorial's lesson card
 PEX_POPUP_SECONDS = 2.6   # how long "SIGEON PEX TIME" stays up
 HEART_RED = (238, 72, 110)
 INTRO_SECONDS = 3.2            # level title banner
@@ -71,19 +71,23 @@ LANE_GAP = 19          # centre-to-centre spacing of lanes sharing a line...
 LINE_BAND_MAX = 56     # ...until they'd fill more than this: then every lane on it gets thinner
 LANE_MIN_W = 3
 BACK_OFFSET = 15              # the way back being drawn runs this far beside the line
-ACK_ROW_H = 46                # panel row for a route's own ACK route
 BACK_COLOUR = ACCENT_GREEN     # the way-back (ack) path while you draw it
-DEFAULT_ROUTE_COUNT = 5
-PLAN_ROW_H = 64
-MAX_PLAN_ROWS = 5
+DEFAULT_ROUTE_COUNT = 5        # pigeons each route sends per Send
+TOOLTIP_DELAY = 0.35           # seconds hovering a button before its tooltip shows
 
-# Packet chip states for the selector grid
-CHIP_UNSENT = (96, 118, 148)      # never sent
-CHIP_INFLIGHT = (248, 190, 72)    # sent, waiting
-CHIP_DELIVERED = (96, 168, 255)   # reached HQ, ack not home yet
-CHIP_ACKED = (86, 224, 146)       # ack home: done
-CHIP_SELECTED = (255, 255, 255)   # picked for the next send
-CHIP_TIMEDOUT = (242, 96, 108)    # overdue ring
+# Button tooltips: (heading with its key, what it does)
+BUTTON_TIPS = {
+    "send": ("Send  (Space)", f"Sends up to {DEFAULT_ROUTE_COUNT} pigeons down each route. "
+                              "Once all are out, it resends the oldest un-acked ones."),
+    "step": ("Step  (Enter or →)", "Moves time on one tick."),
+    "halt": ("Halt  (H)", "Then click someone: they hold their pigeons for one step."),
+    "reboot": ("Reboot  (R or B)", "Then click someone: a reboot pigeon flies to them and always works."),
+    "sound": ("Sound  (M)", "Mute or unmute."),
+    "restart": ("Restart", "Start this level again."),
+    "replay": ("Replay  (R)", "Play this level again."),
+    "next": ("Next level  (N)", "On to the next level."),
+    "delete": ("Delete route  (Delete or X)", "Removes this route. Pigeons already flying on it carry on."),
+}
 
 
 def lerp_colour(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
@@ -217,6 +221,8 @@ class NetworkGameUI:
         self.font_huge = pygame.font.SysFont(family, 48, bold=True)
         self.font_big = pygame.font.SysFont(family, 36, bold=True)
         self.font_title = pygame.font.SysFont(family, 20, bold=True)
+        self.font_tut_title = pygame.font.SysFont(family, 24, bold=True)  # tutorial lesson card
+        self.font_tut_body = pygame.font.SysFont(family, 16, bold=True)
         self.font_heading = pygame.font.SysFont(family, 14, bold=True)
         self.font_body = pygame.font.SysFont(family, 13, bold=True)
         self.font_small = pygame.font.SysFont(family, 12)
@@ -225,13 +231,10 @@ class NetworkGameUI:
         self.sfx = Sfx()
         self.elapsed = 0.0
         self.debug = False
-        self.show_help = True  # how-to-play card on first launch
         self._sea_cache: tuple | None = None
         self._park_cache: tuple | None = None
         self._backdrop_cache: tuple | None = None  # beach / storm levels
         self.reset_level(0)
-        if self.level.tutorial:
-            self.show_help = False  # the tutorial teaches it step by step instead
 
     # ------------------------------------------------------------------ state
 
@@ -243,10 +246,8 @@ class NetworkGameUI:
         self.route: list[Node] = [self.level.source]   # out leg being drawn
         self.ack_draw_route: list[Node] = []           # way-back leg being drawn
         self.drawing_back = False
-        self.editing_plan: RoutePlan | None = None     # redrawing an existing route's way back
         self.plans: list[RoutePlan] = []
         self.next_colour = 0
-        self.selected_packets: set[int] = set()
         self.hovered_node: Node | None = None
         self.hovered_edge: Edge | None = None
         self.selected_node: Node | None = None
@@ -257,6 +258,7 @@ class NetworkGameUI:
         self.hover_lane: tuple | None = None     # (plan, leg, hop) under the mouse
         self.hover_cat: Edge | None = None
         self.selected_plan: RoutePlan | None = None
+        self.selected_at: tuple[int, int] | None = None  # where the route was clicked (its Delete button)
         self.mouse = (0, 0)
         self.over = False
         self.won_at = 0.0
@@ -282,11 +284,9 @@ class NetworkGameUI:
         self.confetti: list[dict] = []
         self.ack_flash: dict[int, float] = {}
         self.shake = 0.0
-        # hit-test rects recorded while drawing the (dynamically laid out) panel
-        self._packet_grid_y: int | None = None
         self._confetti_spawned = False
-        self._same_way_btn_rect: pygame.Rect | None = None
-        self._cancel_btn_rect: pygame.Rect | None = None
+        self._tip_key: str | None = None   # button under the mouse, for its tooltip
+        self._tip_since = 0.0
         self.status_message = (
             f"Click {self._hq_names()} for the quickest route, or click people first to go via them."
         )
@@ -329,12 +329,10 @@ class NetworkGameUI:
         ys = [n.y for n in self.level.graph.nodes.values()]
         self._bounds = (min(xs), max(1.0, max(xs) - min(xs)), min(ys), max(1.0, max(ys) - min(ys)))
 
-    def layout_rects(self, width: int, height: int) -> tuple[pygame.Rect, pygame.Rect, pygame.Rect]:
+    def layout_rects(self, width: int, height: int) -> tuple[pygame.Rect, pygame.Rect]:
         top_bar = pygame.Rect(16, 12, width - 32, 64)
-        panel_w = min(330, max(270, int(width * 0.25)))
-        viewport = pygame.Rect(16, 88, width - panel_w - 44, height - 106)
-        inspector = pygame.Rect(viewport.right + 12, 88, panel_w, height - 106)
-        return top_bar, viewport, inspector
+        viewport = pygame.Rect(16, 88, width - 32, height - 106)
+        return top_bar, viewport
 
     def node_pos(self, node: Node, viewport: pygame.Rect) -> tuple[float, float]:
         min_x, span_x, min_y, span_y = self._bounds
@@ -370,8 +368,8 @@ class NetworkGameUI:
     # ---------------------------------------------------------- route drawing
 
     def draft_out(self) -> list[Node]:
-        """The out leg shown while drawing (an existing route's, if redrawing its way back)."""
-        return self.editing_plan.nodes if self.editing_plan is not None else self.route
+        """The out leg shown while drawing."""
+        return self.route
 
     def active_path(self) -> list[Node]:
         return self.ack_draw_route if self.drawing_back else self.route
@@ -393,11 +391,62 @@ class NetworkGameUI:
             return set()
         return self.goals()
 
-    def _waypoint_path(self, path: list[Node], node: Node) -> list[Node] | None:
+    def _waypoint_path(self, path: list[Node], node: Node, limit: bool = True) -> list[Node] | None:
         """Shortest way from the end of `path` to `node` without doubling back over
-        people already on it (or passing through a finish unless it's the target)."""
+        people already on it (or passing through a finish unless it's the target), and
+        (with `limit`) without a line that has no lane left. Going out, it prefers lines
+        with room for two lanes, so the ACKs can come back the same way."""
         avoid = set(path[:-1]) | (self.goals() - {node})
-        return self._bfs(path[-1], {node}, avoid, set())
+        if not limit:
+            return self._bfs(path[-1], {node}, avoid, set())
+        counts = self._lane_counts()
+        if self.drawing_back:  # the new route's own way out takes a lane too
+            self._add_lanes(counts, self.route)
+            return self._bfs(path[-1], {node}, avoid, self._full_edges(counts, 1))
+        return (self._bfs(path[-1], {node}, avoid, self._full_edges(counts, 2))
+                or self._bfs(path[-1], {node}, avoid, self._full_edges(counts, 1)))
+
+    # ---- route limits: Level.route_limit routes in all, and at most Level.routes_per_line
+    #      lanes on a line (each route's way out and its ACK way back are a lane each)
+
+    def _plan_edges(self, plan: RoutePlan) -> set[Edge]:
+        """Every line a route uses, going out or bringing ACKs home."""
+        hops = list(zip(plan.nodes, plan.nodes[1:])) + list(zip(plan.back_nodes, plan.back_nodes[1:]))
+        return {a.edge_to(b) for a, b in hops}
+
+    @staticmethod
+    def _add_lanes(counts: dict, path: list[Node]) -> dict:
+        for a, b in zip(path, path[1:]):
+            edge = a.edge_to(b)
+            counts[edge] = counts.get(edge, 0) + 1
+        return counts
+
+    def _lane_counts(self, ignore: RoutePlan | None = None) -> dict[Edge, int]:
+        """Lanes on each line: one per route leg (way out, ACK way back) that uses it."""
+        counts: dict[Edge, int] = {}
+        for plan in self.plans:
+            if plan is not ignore:
+                self._add_lanes(counts, plan.nodes)
+                self._add_lanes(counts, plan.back_nodes)
+        return counts
+
+    def _full_edges(self, counts: dict[Edge, int], need: int = 1) -> set[Edge]:
+        """Lines without room for `need` more lanes."""
+        return {e for e, n in counts.items() if n + need > self.level.routes_per_line}
+
+    def _overfull_edge(self, nodes: list[Node], back: list[Node], ignore: RoutePlan | None = None) -> Edge | None:
+        """A line that would carry too many lanes with this round trip added, if any."""
+        counts = self._add_lanes(self._add_lanes(self._lane_counts(ignore), nodes), back)
+        return next((e for e, n in counts.items() if n > self.level.routes_per_line), None)
+
+    def _routes_full(self) -> bool:
+        return len(self.plans) >= self.level.route_limit
+
+    def _no_way_message(self, path: list[Node], node: Node, back: bool) -> str:
+        if self._waypoint_path(path, node, limit=False) is not None:
+            return (f"Every way to {node.name} uses a full line: a line holds at most "
+                    f"{self.level.routes_per_line} lanes.")
+        return f"Can't reach {node.name}{' on the way back' if back else ' from here'} without doubling back."
 
     def preview_path(self) -> list[Node] | None:
         """The bit that would be added if you clicked the person under the mouse."""
@@ -405,15 +454,38 @@ class NetworkGameUI:
         path = self.active_path()
         if node is None or self.over or self.drag is not None or self.reboot_mode or self.halt_mode or node in path:
             return None
+        if self.tutorial is not None and self.tutorial.blocked("draw", node):
+            return None  # no preview of a click the tutorial won't allow
         return self._waypoint_path(path, node)
 
     def route_edges(self) -> set[Edge]:
         path = self.draft_out()
         return {a.edge_to(b) for a, b in zip(path, path[1:]) if a.edge_to(b) is not None}
 
+    def _tutorial_blocks(self, action: str, node: Node | None = None) -> bool:
+        """In the tutorial you can only do what the lesson asks: anything else is blocked
+        with a nudge (bonk, the lesson card shakes and says what to do instead)."""
+        if self.tutorial is None or self.over:
+            return False
+        why = self.tutorial.blocked(action, node)
+        if why is None:
+            return False
+        self.tutorial.nudge(why)
+        self.sfx.play("fail")
+        self.status_message = why
+        return True
+
     def _click_person(self, node: Node) -> None:
+        if self._tutorial_blocks("draw", node):
+            return
         self.selected_node = node
         self.selected_edge = None
+        if not self.drawing_back and len(self.route) == 1 and self._routes_full():
+            self.sfx.play("fail")
+            self.status_message = (
+                f"All {self.level.route_limit} routes are in use on this level. Drag one onto someone "
+                "to change it, or click it and press Delete to remove it.")
+            return
         if self.drawing_back:
             self._click_back(node)
         else:
@@ -430,7 +502,7 @@ class NetworkGameUI:
             return
         sub_path = self._waypoint_path(self.route, node)
         if sub_path is None:
-            self.status_message = f"Can't reach {node.name} from here without doubling back."
+            self.status_message = self._no_way_message(self.route, node, back=False)
             return
         self.route += sub_path[1:]
         self.sfx.play("click")
@@ -457,7 +529,7 @@ class NetworkGameUI:
             return
         sub_path = self._waypoint_path(path, node)
         if sub_path is None:
-            self.status_message = f"Can't reach {node.name} on the way back without doubling back."
+            self.status_message = self._no_way_message(path, node, back=True)
             return
         self.ack_draw_route = path + sub_path[1:]
         self.sfx.play("click")
@@ -470,18 +542,26 @@ class NetworkGameUI:
         out = self.draft_out()
         if back is not None and back == out[::-1]:
             back = None
-        if self.editing_plan is not None:
-            plan = self.editing_plan
-            plan.ack_route = back
-            self.status_message = f"Route {self.plans.index(plan) + 1} now comes home: {plan.back_label}."
-        elif any(p.nodes == out and p.ack_route == back for p in self.plans):
+        full = self._overfull_edge(out, back if back is not None else out[::-1])
+        if any(p.nodes == out and p.ack_route == back for p in self.plans):
             self.status_message = "You already have that exact round trip."
+            self.sfx.play("fail")
+            return
+        if full is not None:
+            self.status_message = (
+                f"The ACKs can't come back that way: {full.node_a.name}-{full.node_b.name} would have more "
+                f"than {self.level.routes_per_line} lanes. Click people to pick another way home.")
+            self.sfx.play("fail")
+            return
+        if self._routes_full():
+            self.status_message = f"All {self.level.route_limit} routes are in use on this level."
         else:
             colour = self._free_colour()
             count = min(DEFAULT_ROUTE_COUNT, self.level.num_packets)
             self.plans.append(RoutePlan(list(out), count, colour, back))
             self.status_message = (
-                f"Route {len(self.plans)} ready! Set its pigeons with +/-, then Send (Space)."
+                f"Route {len(self.plans)} ready ({len(self.plans)}/{self.level.route_limit} routes). "
+                "Send (Space), then Step (Enter)."
             )
         self.sfx.play("save")
         self._reset_draft()
@@ -490,19 +570,20 @@ class NetworkGameUI:
         self.route = [self.level.source]
         self.ack_draw_route = []
         self.drawing_back = False
-        self.editing_plan = None
 
     def cancel_draft(self) -> None:
         if self.drawing_back or len(self.route) > 1:
+            if self._tutorial_blocks("undo"):
+                return
             self._reset_draft()
             self.status_message = "Drawing cancelled."
 
     def undo(self) -> None:
+        if (self.drawing_back or len(self.route) > 1) and self._tutorial_blocks("undo"):
+            return
         if self.drawing_back:
             if len(self.ack_draw_route) > 1:
                 self.ack_draw_route.pop()
-            elif self.editing_plan is not None:
-                self._reset_draft()
             else:
                 self.drawing_back = False
                 self.ack_draw_route = []
@@ -510,46 +591,6 @@ class NetworkGameUI:
         elif len(self.route) > 1:
             self.route.pop()
 
-    def edit_way_back(self, plan: RoutePlan) -> None:
-        self._reset_draft()
-        self.editing_plan = plan
-        self.drawing_back = True
-        hq = plan.nodes[-1]
-        self.ack_draw_route = [hq]
-        self.status_message = (
-            f"New way back for Route {self.plans.index(plan) + 1}: click from "
-            f"{hq.name} to {self.level.source.name} ({hq.name} again = same way)."
-        )
-
-    def plan_rows(self, inspector: pygame.Rect) -> list[tuple[RoutePlan, dict[str, pygame.Rect]]]:
-        """Rects for each saved route row and its controls (shared by draw + input).
-        A route with its own ACK route gets a second row ("ack_row") right under it."""
-        x, w = inspector.x + 16, inspector.w - 32
-        y = inspector.y + 72
-        rows = []
-        for plan in self.plans[:MAX_PLAN_ROWS]:
-            row = pygame.Rect(x, y, w, PLAN_ROW_H - 6)
-            by = row.y + 4
-            rects = {
-                "row": row,
-                "minus": pygame.Rect(row.right - 112, by, 24, 20),
-                "count": pygame.Rect(row.right - 88, by, 34, 20),
-                "plus": pygame.Rect(row.right - 54, by, 24, 20),
-                "remove": pygame.Rect(row.right - 28, by, 24, 20),
-                "split": pygame.Rect(row.right - 160, by, 44, 20),
-                "back": pygame.Rect(row.x + 10, row.y + 40, row.w - 16, 16),
-                "warn": pygame.Rect(row.x + 76, row.y + 5, 56, 18),  # shown when a cat's on it
-            }
-            y += PLAN_ROW_H
-            if plan.ack_route:
-                ack = pygame.Rect(x + 14, y - 4, w - 14, ACK_ROW_H - 4)
-                rects["ack_row"] = ack
-                rects["ack_remove"] = pygame.Rect(ack.right - 28, ack.y + 4, 24, 20)
-                rects["ack_redraw"] = pygame.Rect(ack.right - 90, ack.y + 4, 58, 20)
-                y += ACK_ROW_H
-            rects["bottom"] = pygame.Rect(x, y - 6, w, 0)
-            rows.append((plan, rects))
-        return rows
     def plan_colour_for(self, packet: Packet) -> tuple[int, int, int] | None:
         trip = self.sim.trips.get(packet)
         if trip is None:
@@ -589,21 +630,22 @@ class NetworkGameUI:
     def _cat_edges(self) -> set[Edge]:
         return {e for e in self.level.graph.edges if e.has_cat}
 
-    def _splice(self, path: list[Node], i: int, via: Node) -> list[Node] | None:
+    def _splice(self, path: list[Node], i: int, via: Node, full: frozenset = frozenset()) -> list[Node] | None:
         """A new version of `path` that goes through `via`, for dragging hop i onto them.
 
         Keeps as much of the old route as it can: bends at hop i if possible, else at
         an earlier hop, else takes the shortest simple path start -> via -> end.
-        Cat-free lines are preferred. Returns `path` unchanged if it already visits
-        `via` at/before the dragged hop, None if no simple path through `via` exists.
+        Cat-free lines are preferred; lines in `full` (already carrying the most routes
+        allowed) are never used. Returns `path` unchanged if it already visits `via`
+        at/before the dragged hop, None if no simple path through `via` exists.
         Cached (the drag preview asks every frame)."""
         cats = self._cat_edges()
-        key = (tuple(path), i, via, frozenset(cats))
+        key = (tuple(path), i, via, frozenset(cats), frozenset(full))
         if key not in self._splice_cache:
             if len(self._splice_cache) > 256:
                 self._splice_cache.clear()
             result = None
-            for avoid in (cats, set()) if cats else (set(),):
+            for avoid in (cats | full, set(full)) if cats - full else (set(full),):
                 result = self._splice_avoiding(path, i, via, avoid)
                 if result is not None:
                     break
@@ -698,9 +740,16 @@ class NetworkGameUI:
         return moved
 
     def _plan_cat_edges(self, plan: RoutePlan) -> set[Edge]:
-        cats = self._cat_edges()
-        hops = list(zip(plan.nodes, plan.nodes[1:])) + list(zip(plan.back_nodes, plan.back_nodes[1:]))
-        return {a.edge_to(b) for a, b in hops} & cats
+        return self._plan_edges(plan) & self._cat_edges()
+
+    def _leg_full_edges(self, plan: RoutePlan, leg: str) -> frozenset:
+        """Lines a new path for this leg of `plan` can't use: no lane left for it (or for
+        it and its ACKs, when they come back the same way)."""
+        counts = self._lane_counts(ignore=plan)
+        if leg == "out" and plan.ack_route is None:
+            return frozenset(self._full_edges(counts, 2))  # the ACKs follow it home
+        self._add_lanes(counts, plan.back_nodes if leg == "out" else plan.nodes)
+        return frozenset(self._full_edges(counts, 1))
 
     def _lane_segments(self, vp: pygame.Rect) -> list[tuple]:
         """Every drawn route lane: (plan, leg, hop index, p0, p1), p0 -> p1 in the direction
@@ -753,32 +802,20 @@ class NetworkGameUI:
     # ------------------------------------------------------------- actions
 
     def send_all(self) -> None:
-        """Send every route its count of pigeons (picked chips first, if any)."""
-        if self.over:
+        """Send every route its count of pigeons (never-sent first, then the oldest un-acked)."""
+        if self.over or self._tutorial_blocks("send"):
             return
         if not self.plans:
             self.status_message = "Draw a route first: click HQ (or anyone you want to go via) on the map."
             return
+        if not self.sim.unsent:
+            return
         total = used = 0
-        if self.selected_packets:
-            remaining = sorted(self.selected_packets)
-            for plan in self.plans:
-                if not remaining:
-                    break
-                batch, remaining = remaining[: plan.count], remaining[plan.count:]
-                n = self.sim.send(plan.nodes, batch, ack_route=plan.ack_route)
-                plan.sent += n
-                total += n
-                used += n > 0
-            self.selected_packets.clear()
-        else:
-            if not self.sim.unsent:
-                return
-            for plan in self.plans:
-                n = self.sim.send(plan.nodes, plan.count, ack_route=plan.ack_route)
-                plan.sent += n
-                total += n
-                used += n > 0
+        for plan in self.plans:
+            n = self.sim.send(plan.nodes, plan.count, ack_route=plan.ack_route)
+            plan.sent += n
+            total += n
+            used += n > 0
         if total:
             self.sfx.play("send")
             self._popup(f"{total} pigeon{'s' if total != 1 else ''} away!", ACCENT_AMBER,
@@ -788,33 +825,24 @@ class NetworkGameUI:
                 f"route{'s' if used != 1 else ''}. Step (Enter) to fly."
             )
 
-    def change_plan_count(self, plan: RoutePlan, delta: int) -> None:
-        plan.count = max(1, min(self.level.num_packets, plan.count + delta))
-
-    def split_plan(self, plan: RoutePlan) -> None:
-        """Copy a route and share its pigeons with the copy, ready to drag somewhere else."""
-        colour = self._free_colour()
-        twin = RoutePlan(list(plan.nodes), max(1, plan.count // 2), colour,
-                         None if plan.ack_route is None else list(plan.ack_route))
-        plan.count = max(1, plan.count - twin.count)
-        self.plans.insert(self.plans.index(plan) + 1, twin)
-        self.selected_plan = twin
-        self.sfx.play("save")
-        self.status_message = (
-            f"Split! Route {self.plans.index(twin) + 1} is a copy. Drag its line onto someone "
-            "to send it a different way."
-        )
-
     def remove_plan(self, plan: RoutePlan) -> None:
-        if self.editing_plan is plan:
-            self._reset_draft()
+        """Delete a route (select it on the map, then Delete or X). Its pigeons already
+        flying carry on."""
+        if self._tutorial_blocks("delete"):
+            return
+        n = self.plans.index(plan) + 1
         self.plans.remove(plan)
-        self.status_message = f"Removed route {plan.label}."
+        if self.selected_plan is plan:
+            self.selected_plan = None
+        self.hover_lane = None
+        self.sfx.play("delete")
+        self.status_message = (f"Removed Route {n} ({len(self.plans)}/{self.level.route_limit} routes). "
+                               "Its pigeons already flying carry on.")
 
     def toggle_halt_mode(self) -> None:
         """H / the Halt button: arm (or disarm) halt mode; the next person clicked holds
         their pigeons for one step."""
-        if self.over:
+        if self.over or (not self.halt_mode and self._tutorial_blocks("halt_mode")):
             return
         self.halt_mode = not self.halt_mode
         self.reboot_mode = False
@@ -824,6 +852,8 @@ class NetworkGameUI:
 
     def halt(self, node: Node) -> None:
         """Halt `node` for one more step (halt mode's click); halts stack."""
+        if self._tutorial_blocks("halt", node):
+            return  # stays armed, so they can click the right person
         self.halt_mode = False
         steps = self.sim.halt(node)
         self.sfx.play("click")
@@ -836,7 +866,7 @@ class NetworkGameUI:
     def toggle_reboot_mode(self) -> None:
         """R / B / the Reboot button: arm (or disarm) reboot mode; the next person
         clicked gets a reboot pigeon."""
-        if self.over:
+        if self.over or (not self.reboot_mode and self._tutorial_blocks("reboot_mode")):
             return
         self.reboot_mode = not self.reboot_mode
         self.halt_mode = False
@@ -846,6 +876,8 @@ class NetworkGameUI:
 
     def reboot(self, node: Node) -> None:
         """Send a reboot pigeon to `node` (reboot mode's click)."""
+        if self._tutorial_blocks("reboot", node):
+            return  # stays armed, so they can click the right person
         self.reboot_mode = False
         if node is self.level.source or self._is_hq(node):
             self.status_message = f"{node.name} never crashes - no reboot needed."
@@ -862,6 +894,8 @@ class NetworkGameUI:
 
     def step(self) -> None:
         """Advance one tick (two in sigeon pex mode)."""
+        if self.over or self._tutorial_blocks("step"):
+            return
         for _ in range(2 if self.pex_mode else 1):
             self._step_once()
 
@@ -952,17 +986,12 @@ class NetworkGameUI:
     # --------------------------------------------------------------- input
 
     def buttons(self, top_bar: pygame.Rect, size: tuple[int, int]) -> dict[str, Button]:
-        if self.selected_packets:
-            planned = min(sum(p.count for p in self.plans), len(self.selected_packets))
-            send_label = f"Send Picked ({planned})"
-        else:
-            planned = min(sum(p.count for p in self.plans), len(self.sim.unsent))
-            send_label = f"Send ({planned})"
+        planned = min(sum(p.count for p in self.plans), len(self.sim.unsent))
+        send_label = f"Send ({planned})"
         live = not self.over
         y, x = top_bar.y + 14, top_bar.right - 14
         btns: dict[str, Button] = {}
         for key, w, label, enabled, accent in (
-            ("help", 40, "?", True, ACCENT_BLUE),
             ("restart", 82, "Restart", True, ACCENT_BLUE),
             ("sound", 80, "Muted" if self.sfx.muted else "Sound", self.sfx.enabled, ACCENT_BLUE),
             ("reboot", 86, "Cancel" if self.reboot_mode else "Reboot", live,
@@ -975,6 +1004,9 @@ class NetworkGameUI:
             x -= w
             btns[key] = Button(pygame.Rect(x, y, w, 36), label, enabled, accent)
             x -= 8
+        delete = self._delete_button(self.layout_rects(*size)[1])
+        if delete is not None:
+            btns["delete"] = delete
         if self.over:
             w, h = size
             last = self.level_index + 1 >= len(self.levels)
@@ -982,6 +1014,24 @@ class NetworkGameUI:
                                   "Play from Level 1" if last else "Next Level  →", True, ACCENT_GREEN)
             btns["replay"] = Button(pygame.Rect(w // 2 - 218, h // 2 + 96, 210, 46), "Replay (R)", True, ACCENT_BLUE)
         return btns
+
+    def _delete_button(self, vp: pygame.Rect) -> Button | None:
+        """While a route is selected, a Delete button beside it: where it was clicked, or
+        a third of the way along its middle hop."""
+        plan = self.selected_plan
+        if plan not in self.plans or self.over or self.drawing_back or len(self.route) > 1 or self.drag:
+            return None
+        if self.selected_at is not None:
+            ax, ay = self.selected_at
+        else:
+            a, b = plan.nodes[(len(plan.nodes) - 1) // 2], plan.nodes[(len(plan.nodes) - 1) // 2 + 1]
+            (x0, y0), (x1, y1) = self.node_pos(a, vp), self.node_pos(b, vp)
+            ax, ay = x0 + (x1 - x0) * 0.35, y0 + (y1 - y0) * 0.35
+        label = f"✕ Delete Route {self.plans.index(plan) + 1}"
+        rect = pygame.Rect(0, 0, self.font_body.size(label)[0] + 26, 30)
+        rect.topleft = (int(ax) + 14, int(ay) + 12)
+        rect.clamp_ip(vp.inflate(-12, -12))
+        return Button(rect, label, True, ACCENT_RED)
 
     def handle_event(self, event: pygame.event.Event, size: tuple[int, int]) -> None:
         if event.type == pygame.KEYUP:
@@ -994,13 +1044,8 @@ class NetworkGameUI:
             self._keys_held.add(event.key)
             if self._pex_combo(event):
                 return
-        if self.show_help:
-            if event.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN):
-                self.show_help = False
-                self.sfx.play("click")
-            return
 
-        top_bar, viewport, inspector = self.layout_rects(*size)
+        top_bar, viewport = self.layout_rects(*size)
         btns = self.buttons(top_bar, size)
 
         if event.type == pygame.MOUSEMOTION:
@@ -1008,7 +1053,10 @@ class NetworkGameUI:
             self.hovered_node, self.hovered_edge = self.hit_test(event.pos, viewport)
             self.hover_cat = None if self.over else self._cat_at(event.pos, viewport)
             drawing = self.drawing_back or len(self.route) > 1
-            self.hover_lane = (None if (self.hovered_node or self.hover_cat or drawing or self.over)
+            on_button = any(b.rect.collidepoint(event.pos) for b in btns.values())
+            if on_button:  # a button floating over the map takes the hover
+                self.hovered_node = self.hovered_edge = self.hover_cat = None
+            self.hover_lane = (None if (self.hovered_node or self.hover_cat or drawing or self.over or on_button)
                                else self._lane_at(event.pos, viewport))
             if self.drag is not None and math.dist(event.pos, self.drag["start"]) > 6:
                 self.drag["moved"] = True
@@ -1021,23 +1069,40 @@ class NetworkGameUI:
                 return
             if not d["moved"]:
                 self.selected_plan = plan
+                self.selected_at = event.pos
                 self.status_message = (
-                    f"Route {self.plans.index(plan) + 1}: drag its line onto a person to send it that way."
+                    f"Route {self.plans.index(plan) + 1} selected: drag its line onto a person to send it "
+                    "that way, or Delete it (button or Delete key)."
                 )
                 return
             if node is None:
                 self.status_message = "Drop the line on a person to reroute through them."
                 return
-            new = self._splice(self._leg_path(plan, leg), i, node)
+            path = self._leg_path(plan, leg)
+            new = self._splice(path, i, node, self._leg_full_edges(plan, leg))
             if new is None:
-                self.status_message = f"Can't bend Route {self.plans.index(plan) + 1} through {node.name}."
+                self.status_message = f"Can't bend Route {self.plans.index(plan) + 1} through {node.name}" + (
+                    f": that way uses a full line ({self.level.routes_per_line} lanes max per line)."
+                    if self._splice(path, i, node) is not None else ".")
                 self.sfx.play("fail")
                 return
             if new == self._leg_path(plan, leg):
                 self.status_message = f"Route {self.plans.index(plan) + 1} already goes via {node.name}."
                 return
+            if leg == "out":
+                ack = plan.ack_route if plan.ack_route is not None and plan.ack_route[0] is new[-1] else None
+                back = ack if ack is not None else new[::-1]
+                full = self._overfull_edge(new, back, ignore=plan)
+            else:
+                full = self._overfull_edge(plan.nodes, new, ignore=plan)
+            if full is not None:
+                self.status_message = (f"Can't: {full.node_a.name}-{full.node_b.name} would have more than "
+                                       f"{self.level.routes_per_line} lanes.")
+                self.sfx.play("fail")
+                return
             moved = self._apply_route_change(plan, leg, new)
             self.selected_plan = plan
+            self.selected_at = None
             self._popup("REROUTED!", plan.colour, ("node", node))
             self.status_message = (
                 f"Route {self.plans.index(plan) + 1} now goes "
@@ -1062,44 +1127,6 @@ class NetworkGameUI:
                     return
             if self.over:
                 return
-            for plan, r in self.plan_rows(inspector):
-                if r["minus"].collidepoint(event.pos):
-                    self.change_plan_count(plan, -1)
-                    return
-                if r["plus"].collidepoint(event.pos):
-                    self.change_plan_count(plan, 1)
-                    return
-                if r["remove"].collidepoint(event.pos):
-                    self.remove_plan(plan)
-                    return
-                if r["split"].collidepoint(event.pos):
-                    self.split_plan(plan)
-                    return
-                if "ack_row" in r:
-                    if r["ack_remove"].collidepoint(event.pos):
-                        moved = self._apply_route_change(plan, "back", plan.nodes[::-1])
-                        self.status_message = (f"Route {self.plans.index(plan) + 1}'s ACKs come back the same way again"
-                                               + (f" ({moved} switched over)." if moved else "."))
-                        return
-                    if r["ack_redraw"].collidepoint(event.pos):
-                        self.edit_way_back(plan)
-                        return
-                    if r["ack_row"].collidepoint(event.pos):
-                        self.selected_plan = plan
-                        self.status_message = (f"Route {self.plans.index(plan) + 1} ACKs: drag their line on the map "
-                                               "onto someone to reroute just the ACKs.")
-                        return
-                if r["back"].collidepoint(event.pos):
-                    self.edit_way_back(plan)
-                    return
-            if self._same_way_btn_rect and self._same_way_btn_rect.collidepoint(event.pos):
-                self._finish_round_trip(None)
-                return
-            if self._cancel_btn_rect and self._cancel_btn_rect.collidepoint(event.pos):
-                self.cancel_draft()
-                return
-            if self._handle_packet_chip_click(event.pos, inspector):
-                return
             node, _ = self.hit_test(event.pos, viewport)
             drawing = self.drawing_back or len(self.route) > 1
             lane = None if (node or drawing) else self._lane_at(event.pos, viewport)
@@ -1112,6 +1139,8 @@ class NetworkGameUI:
             if node is not None:
                 self._click_person(node)
             elif lane is not None:
+                if self._tutorial_blocks("drag"):
+                    return
                 plan, leg, i = lane
                 self.drag = {"plan": plan, "leg": leg, "i": i, "start": event.pos, "moved": False}
             else:  # empty ground, or a bare line that's on no route: nothing to click there
@@ -1127,22 +1156,15 @@ class NetworkGameUI:
             if self.halt_mode:
                 self.toggle_halt_mode()
                 return
+            self.selected_plan = None
             self.cancel_draft()
-
-        elif event.type == pygame.MOUSEWHEEL and not self.over:
-            mouse = pygame.mouse.get_pos()
-            for plan, r in self.plan_rows(inspector):
-                if r["row"].collidepoint(mouse):
-                    self.change_plan_count(plan, event.y)
 
         elif event.type == pygame.KEYDOWN:
             key = event.key
             if key == pygame.K_s and event.mod & pygame.KMOD_CTRL:
                 self._skip_armed = True  # skips when S is released, unless P joins in (Ctrl+S+P)
                 return
-            if key in (pygame.K_SLASH, pygame.K_QUESTION):
-                self.show_help = True
-            elif key == pygame.K_m:
+            if key == pygame.K_m:
                 self._press("sound")
             elif key == pygame.K_r and self.over:
                 self.reset_level()  # win screen: Replay (R)
@@ -1168,6 +1190,8 @@ class NetworkGameUI:
                 self.toggle_reboot_mode()
             elif key == pygame.K_h:
                 self.toggle_halt_mode()
+            elif key in (pygame.K_DELETE, pygame.K_x) and self.selected_plan in self.plans:
+                self.remove_plan(self.selected_plan)
 
     def _press(self, key: str) -> None:
         if key == "send":
@@ -1183,35 +1207,10 @@ class NetworkGameUI:
             self.status_message = "Sound off." if muted else "Sound on."
         elif key in ("restart", "replay"):
             self.reset_level()
-        elif key == "help":
-            self.show_help = True
+        elif key == "delete" and self.selected_plan in self.plans:
+            self.remove_plan(self.selected_plan)
         elif key == "next":
             self.next_level()
-
-    def _packet_chip_rects(self, inspector: pygame.Rect) -> list[tuple[int, pygame.Rect]]:
-        if self._packet_grid_y is None:
-            return []
-        x, w = inspector.x + 16, inspector.w - 32
-        size, gap = 26, 4
-        cols = max(1, w // (size + gap))
-        return [
-            (i + 1, pygame.Rect(x + (i % cols) * (size + gap), self._packet_grid_y + (i // cols) * (size + gap), size, size))
-            for i in range(self.sim.num_packets)
-        ]
-
-    def _handle_packet_chip_click(self, pos: tuple[int, int], inspector: pygame.Rect) -> bool:
-        for num, rect in self._packet_chip_rects(inspector):
-            if rect.collidepoint(pos):
-                if self.sim.packets[num].acked:
-                    self.status_message = f"Pigeon #{num} is already home and acked."
-                elif num in self.selected_packets:
-                    self.selected_packets.discard(num)
-                else:
-                    self.selected_packets.add(num)
-                    self.status_message = f"Picked #{num}. Send now sends just your picked pigeons."
-                self.sfx.play("click")
-                return True
-        return False
 
     # -------------------------------------------------------------- effects
 
@@ -1321,7 +1320,7 @@ class NetworkGameUI:
     def update(self, dt: float) -> None:
         self.elapsed += dt
         self.since_step += dt
-        if self.tutorial is not None and not self.over and not self.show_help:
+        if self.tutorial is not None and not self.over:
             self.tutorial.update()
         self.shake = max(0.0, self.shake - dt * 30)
         now = self.elapsed
@@ -1341,33 +1340,64 @@ class NetworkGameUI:
     def draw(self, surface: pygame.Surface) -> None:
         size = surface.get_size()
         surface.fill(BG_COLOR)
-        top_bar, viewport, inspector = self.layout_rects(*size)
+        top_bar, viewport = self.layout_rects(*size)
         btns = self.buttons(top_bar, size)
         mouse_pos = pygame.mouse.get_pos()
 
         self._draw_top_bar(surface, top_bar, btns, mouse_pos)
         self._draw_viewport(surface, viewport)
-        self._draw_inspector(surface, inspector)
+        if "delete" in btns:
+            btns["delete"].draw(surface, self.font_body, btns["delete"].rect.collidepoint(mouse_pos))
         self._draw_level_intro(surface, viewport)
         if self.tutorial is not None and not self.over:
-            self._draw_tutorial(surface, viewport, inspector, btns)
+            self._draw_tutorial(surface, viewport, btns)
 
         if self.over:
             self._draw_game_over(surface, size, btns, mouse_pos)
-        if self.show_help:
-            self._draw_help(surface, size)
+        self._draw_button_tip(surface, btns, mouse_pos)
         self._update_cursor(btns, mouse_pos)
+
+    def _draw_button_tip(self, surface: pygame.Surface, btns: dict, mouse_pos: tuple[int, int]) -> None:
+        """After a short hover, a tooltip under the button: its name and key, and what it does."""
+        key = next((k for k, b in btns.items() if b.rect.collidepoint(mouse_pos) and k in BUTTON_TIPS), None)
+        if self.over and key not in ("next", "replay", "restart", "sound"):
+            key = None  # the rest sit under the win card's shade
+        if key != self._tip_key:
+            self._tip_key, self._tip_since = key, self.elapsed
+        if key is None or self.elapsed - self._tip_since < TOOLTIP_DELAY:
+            return
+        head, body = BUTTON_TIPS[key]
+        if key == "halt" and self.halt_mode:
+            head, body = "Cancel halt  (H)", "Or right-click."
+        elif key == "reboot" and self.reboot_mode:
+            head, body = "Cancel reboot  (R)", "Or right-click."
+        head_s = self.font_heading.render(head, True, OUTLINE)
+        body_s = self.font_small.render(body, True, (60, 70, 90))
+        box = pygame.Rect(0, 0, max(head_s.get_width(), body_s.get_width()) + 20,
+                          head_s.get_height() + body_s.get_height() + 14)
+        btn = btns[key].rect
+        box.midtop = (btn.centerx, btn.bottom + 12)
+        box.clamp_ip(surface.get_rect().inflate(-12, -12))
+        tail = [(btn.centerx - 7, box.y + 1), (btn.centerx + 7, box.y + 1), (btn.centerx, box.y - 7)]
+        pygame.draw.rect(surface, PANEL_SHADOW, box.move(0, 3), border_radius=8)
+        pygame.draw.polygon(surface, (255, 252, 236), tail)
+        pygame.draw.polygon(surface, OUTLINE, tail, 2)
+        pygame.draw.rect(surface, (255, 252, 236), box, border_radius=8)
+        pygame.draw.rect(surface, OUTLINE, box, width=2, border_radius=8)
+        pygame.draw.line(surface, (255, 252, 236), tail[0], tail[1], 3)
+        surface.blit(head_s, (box.x + 10, box.y + 6))
+        surface.blit(body_s, (box.x + 10, box.y + 8 + head_s.get_height()))
 
     def _update_cursor(self, btns: dict, mouse_pos: tuple[int, int]) -> None:
         """Own the system pointer: a hand over anything clickable, the normal arrow
         everywhere else. Re-applied every second so a pointer shape changed by the
         OS/window system (e.g. while drawing a route) can never stay stuck."""
-        clickable = not self.show_help and (
+        clickable = (
             any(b.enabled and b.rect.collidepoint(mouse_pos) for b in btns.values())
             or (not self.over and (self.hovered_node or self.hover_cat or self.hover_lane
                                    or self.drag is not None)))
         want = pygame.SYSTEM_CURSOR_HAND if clickable else pygame.SYSTEM_CURSOR_ARROW
-        if (self.reboot_mode or self.halt_mode) and not self.over and not self.show_help:
+        if (self.reboot_mode or self.halt_mode) and not self.over:
             want = pygame.SYSTEM_CURSOR_CROSSHAIR
         if want != self._cursor or self.elapsed - self._cursor_set_at > 1.0:
             try:
@@ -1378,7 +1408,7 @@ class NetworkGameUI:
 
     def _draw_top_bar(self, surface, rect, btns, mouse_pos) -> None:
         draw_cartoon_panel(surface, rect, bg=PANEL_BG, radius=12, shadow_offset=4)
-        title = self.font_title.render("PIGEON AIRWAVE NETWORK", True, TEXT_PRIMARY)
+        title = self.font_title.render("PIGEON LOSS", True, TEXT_PRIMARY)
         surface.blit(title, (rect.x + 16, rect.y + 8))
         title_right = rect.x + 16 + title.get_width()
 
@@ -1386,6 +1416,8 @@ class NetworkGameUI:
             ("LEVEL", "TUT" if self.level.tutorial else
              f"{self.level_index + 1 - self._first_real_level()}/{len(self.levels) - self._first_real_level()}",
              ACCENT_AMBER),
+            ("ROUTES", f"{len(self.plans)}/{self.level.route_limit}",
+             ACCENT_RED if self._routes_full() else ROUTE_COLOURS[0]),
             ("TICK", str(self.sim.tick), ACCENT_CYAN),
             ("ACKED", f"{len(self.sim.acked)}/{self.sim.num_packets}", ACCENT_GREEN),
         ]
@@ -1414,7 +1446,7 @@ class NetworkGameUI:
         surface.blit(self.font_small.render(self.status_message, True, ACCENT_CYAN), (rect.x + 16, rect.y + 36))
         surface.set_clip(old_clip)
 
-        for key in ("send", "step", "halt", "reboot", "sound", "restart", "help"):
+        for key in ("send", "step", "halt", "reboot", "sound", "restart"):
             btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
 
     def _draw_viewport(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
@@ -1464,13 +1496,13 @@ class NetworkGameUI:
         surface.set_clip(old_clip)
         pygame.draw.rect(surface, OUTLINE, viewport, width=2, border_radius=14)
 
-    # ---- level backdrops: 1 = park, 2 = beach, 3 = storm, 4 = harbour docks,
+    # ---- level backdrops: 1 = park, 2 = beach, 3 = storm, 4 = container port,
     #      5 = flooded town at sunset (cycles for extra levels)
 
     @property
     def bird_species(self) -> str:
         """The messenger bird that suits this level's backdrop."""
-        return ("pigeon", "seagull", "puffin", "seagull", "pigeon")[self.level.theme % 5]
+        return self.level.bird
 
     def _draw_level_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         if self.pex_mode:
@@ -1485,7 +1517,7 @@ class NetworkGameUI:
         render, animate = {
             1: (self._render_beach, self._animate_beach),
             2: (self._render_storm, self._animate_storm),
-            3: (self._render_docks, self._animate_docks),
+            3: (self._render_port, self._animate_port),
             4: (self._render_flood, self._animate_flood),
         }[theme]
         key = (rect.size, id(self.level), theme)
@@ -1508,23 +1540,39 @@ class NetworkGameUI:
             segs.append((ax - rect.x, ay - rect.y, bx - rect.x, by - rect.y))
 
         def clearance(x: float, y: float) -> float:
-            d = min((math.hypot(x - nx, y - ny) - 40 for nx, ny in nodes), default=1e9)
-            for s in segs:
-                d = min(d, dist_point_to_segment(x, y, *s))
+            d = 1e9
+            for nx, ny in nodes:  # a person's whole body, head to name tag, not just their feet
+                d = min(d, dist_point_to_segment(x, y, nx, ny - 64, nx, ny + 20) - 34)
+            for s in segs:  # links, with room for the route lanes drawn along them
+                d = min(d, dist_point_to_segment(x, y, *s) - 8)
             return d
         return clearance
 
     @staticmethod
-    def _scatter(rng: random.Random, w: int, h: int, count: int, radius, ok, tries: int = 600,
-                 y_min: float = 10) -> list[tuple[float, float, float]]:
-        """Up to `count` non-overlapping (x, y, r) spots where ok(x, y, r) holds."""
+    def _scatter(rng: random.Random, w: int, h: int, count: int, radius, clearance, taken: list,
+                 footprint=None, ok=None, tries: int = 900, gap: float = 5,
+                 margin: float = 4) -> list[tuple[float, float, float]]:
+        """Up to `count` spots (x, y, r) for a piece of scenery. Its footprint (circles
+        (cx, cy, cr) covering everything it draws; default just (x, y, r)) must sit wholly
+        inside the w x h map, stay `margin` clear of people and links, and not touch any
+        circle in `taken` (the rest of the scenery). Each footprint used is added to
+        `taken`. `ok(footprint)` is any extra rule (off the sea, off the path...)."""
         spots: list[tuple[float, float, float]] = []
         for _ in range(tries):
             if len(spots) >= count:
                 break
-            x, y, r = rng.uniform(10, w - 10), rng.uniform(y_min, h - 10), rng.uniform(*radius)
-            if ok(x, y, r) and all(math.hypot(x - sx, y - sy) > r + sr for sx, sy, sr in spots):
-                spots.append((x, y, r))
+            x, y, r = rng.uniform(0, w), rng.uniform(0, h), rng.uniform(*radius)
+            fp = footprint(x, y, r) if footprint else [(x, y, r)]
+            if not all(cr + 2 <= cx <= w - cr - 2 and cr + 2 <= cy <= h - cr - 2 for cx, cy, cr in fp):
+                continue
+            if not all(clearance(cx, cy) > cr + margin for cx, cy, cr in fp):
+                continue
+            if any(math.hypot(cx - tx, cy - ty) < cr + tr + gap for cx, cy, cr in fp for tx, ty, tr in taken):
+                continue
+            if ok is not None and not ok(fp):
+                continue
+            spots.append((x, y, r))
+            taken.extend(fp)
         return spots
 
     def _render_beach(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
@@ -1542,18 +1590,33 @@ class NetworkGameUI:
             surf.set_at((int(x), int(y)), (214, 184, 124) if rng.random() < 0.6 else (252, 236, 196))
 
         # The sea, with a wavy shoreline; people sit at least ~110px below the top
-        shore = [(x, 58 + math.sin(x * 0.012) * 9 + math.sin(x * 0.031 + 1) * 5) for x in range(-10, w + 20, 10)]
+        def shore_y(x: float) -> float:
+            return 58 + math.sin(x * 0.012) * 9 + math.sin(x * 0.031 + 1) * 5
+
+        shore = [(x, shore_y(x)) for x in range(-10, w + 20, 10)]
         pygame.draw.polygon(surf, (206, 178, 120), [(-10, 0), (w + 20, 0)] + [(x, y + 14) for x, y in shore[::-1]])
         pygame.draw.polygon(surf, (52, 136, 190), [(-10, 0), (w + 20, 0)] + shore[::-1])
         for y in range(0, 50, 2):
             pygame.draw.line(surf, lerp_colour((40, 104, 160), (64, 156, 206), y / 50), (0, y), (w, y))
         pygame.draw.polygon(surf, (64, 156, 206), [(-10, 48), (w + 20, 48)] + shore[::-1])
 
-        def ok(x, y, r):
-            return y > 110 and clearance(x, y) > r + 6
+        taken: list = []
 
-        # Shells and starfish
-        for x, y, _ in self._scatter(rng, w, h, w * h // 9000, (4, 6), ok, y_min=100):
+        def on_sand(fp) -> bool:  # clear of the sea and its lapping foam
+            return all(cy - cr > shore_y(cx) + 22 for cx, cy, cr in fp)
+
+        # Beach umbrellas with towels: footprint = towel + canopy
+        umbrellas = self._scatter(rng, w, h, max(4, w * h // 110000), (26, 32), clearance, taken,
+                                  lambda x, y, r: [(x, y + r * 0.55, r * 0.75), (x + r * 0.55, y - r, r)],
+                                  on_sand)
+        # Palm trees: footprint = trunk base and shadow + the whole canopy
+        palms = self._scatter(rng, w, h, max(6, w * h // 60000), (26, 36), clearance, taken,
+                              lambda x, y, r: [(x, y, r * 0.9), (x, y - r * 1.6, r * 1.6 + 6)], on_sand)
+        # Shells and starfish in the gaps
+        shells = self._scatter(rng, w, h, w * h // 9000, (4, 6), clearance, taken,
+                               lambda x, y, r: [(x, y, 8)], on_sand, gap=2)
+
+        for x, y, _ in shells:
             if rng.random() < 0.5:
                 pts = [(x + math.cos(a) * (7 if k % 2 == 0 else 3), y + math.sin(a) * (7 if k % 2 == 0 else 3))
                        for k, a in enumerate(i * math.pi / 5 - math.pi / 2 for i in range(10))]
@@ -1563,11 +1626,7 @@ class NetworkGameUI:
                 pygame.draw.ellipse(surf, (252, 232, 226), (x - 5, y - 4, 10, 8))
                 pygame.draw.ellipse(surf, OUTLINE, (x - 5, y - 4, 10, 8), 1)
 
-        # Beach umbrellas with towels
-        def ok_umbrella(x, y, r):
-            return ok(x, y, r) and clearance(x + r * 0.55, y - r * 0.9) > r + 4
-
-        for x, y, r in self._scatter(rng, w, h, max(4, w * h // 110000), (26, 32), ok_umbrella, y_min=120):
+        for x, y, r in umbrellas:
             towel = pygame.Rect(x - r * 0.4, y - r * 0.1, r * 0.8, r * 1.3)
             col = rng.choice([(236, 92, 104), (76, 170, 236), (252, 200, 74), (120, 200, 120)])
             pygame.draw.rect(surf, OUTLINE, towel.inflate(4, 4), border_radius=4)
@@ -1588,12 +1647,8 @@ class NetworkGameUI:
             pygame.draw.line(surf, OUTLINE, canopy[0], canopy[-1], 2)
 
         # Palm trees, back to front
-        def ok_palm(x, y, r):  # trunk base and the canopy up top both stay clear
-            return ok(x, y, r) and clearance(x, y - r * 0.8) > r * 0.6 + 4 and clearance(x, y - r * 1.6) > r * 1.5
-
-        palms = self._scatter(rng, w, h, max(6, w * h // 60000), (26, 36), ok_palm, y_min=130)
         for x, y, r in sorted(palms, key=lambda p: p[1]):
-            lean = rng.choice([-1, 1]) * rng.uniform(0.15, 0.4)
+            lean = rng.choice([-1, 1]) * rng.uniform(0.1, 0.25)
             pygame.draw.ellipse(surf, (210, 178, 116), (x - r * 0.9, y - 4, r * 1.8, 12))
             pts = [(x + lean * r * (k / 6) ** 1.5 * 1.6, y - r * 1.6 * k / 6) for k in range(7)]
             for (ax, ay), (bx, by) in zip(pts, pts[1:]):
@@ -1637,11 +1692,16 @@ class NetworkGameUI:
             x, y = rng.uniform(0, w), rng.uniform(0, h)
             pygame.draw.line(surf, (56, 80, 76), (x, y), (x + rng.uniform(-2, 2), y - 4), 2)
 
-        def ok(x, y, r):
-            return clearance(x, y) > r + 6
+        taken: list = []
+        lamp_spots = self._scatter(rng, w, h, max(3, w * h // 220000), (16, 18), clearance, taken,
+                                   lambda x, y, r: [(x, y, 26), (x, y - 40, 20), (x, y - 68, 14)])
+        puddle_spots = self._scatter(rng, w, h, max(6, w * h // 70000), (22, 46), clearance, taken,
+                                     lambda x, y, r: [(x, y, r * 1.1 + 5)])
+        pines = self._scatter(rng, w, h, max(10, w * h // 40000), (18, 28), clearance, taken,
+                              lambda x, y, r: [(x, y + r * 0.2, r * 1.2), (x, y - r * 1.35, r * 0.95)])
 
         puddles = []
-        for x, y, r in self._scatter(rng, w, h, max(6, w * h // 70000), (22, 46), ok):
+        for x, y, r in puddle_spots:
             pr = pygame.Rect(0, 0, r * 2.2, r * 0.9)
             pr.center = (x, y)
             pygame.draw.ellipse(surf, (40, 58, 62), pr.inflate(8, 6))
@@ -1650,7 +1710,7 @@ class NetworkGameUI:
             puddles.append(pr)
 
         lamps = []
-        for x, y, r in self._scatter(rng, w, h, max(3, w * h // 220000), (16, 18), lambda x, y, r: ok(x, y, r + 12)):
+        for x, y, r in lamp_spots:
             glow = pygame.Surface((140, 140), pygame.SRCALPHA)
             for k in range(6, 0, -1):
                 pygame.draw.circle(glow, (255, 220, 140, 14), (70, 70), k * 11)
@@ -1661,10 +1721,6 @@ class NetworkGameUI:
             pygame.draw.rect(surf, (255, 226, 140), (x - 6, y - 69, 12, 10), border_radius=3)
             lamps.append((x, y))
 
-        def ok_pine(x, y, r):
-            return ok(x, y, r + 4) and clearance(x, y - r * 1.2) > r * 1.2 + 4
-
-        pines = self._scatter(rng, w, h, max(10, w * h // 40000), (18, 28), ok_pine)
         for x, y, r in sorted(pines, key=lambda p: p[1]):
             pygame.draw.ellipse(surf, (40, 58, 58), (x - r, y + r * 0.4, r * 2, r * 0.6))
             pygame.draw.rect(surf, OUTLINE, (x - 4, y, 8, r * 0.7))
@@ -1725,130 +1781,170 @@ class NetworkGameUI:
         pygame.draw.rect(surface, (250, 250, 244), cabin, border_radius=3)
         pygame.draw.rect(surface, (120, 190, 230), cabin.inflate(-cabin.w * 0.4, -cabin.h * 0.4), border_radius=2)
 
-    def _render_docks(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 4: a harbour boardwalk with water slips, moored boats, crates and bollards."""
+    CONTAINER_COLOURS = [(214, 72, 64), (52, 118, 196), (64, 160, 96), (236, 148, 48),
+                         (40, 160, 170), (236, 206, 70), (150, 90, 170)]
+
+    def _draw_container(self, surf, rect: pygame.Rect, colour) -> None:
+        """A shipping container from above: corrugated roof, darker door end."""
+        dark = lerp_colour(colour, OUTLINE, 0.35)
+        pygame.draw.rect(surf, colour, rect, border_radius=2)
+        if rect.w >= rect.h:
+            for x in range(rect.x + 4, rect.right - 3, 4):
+                pygame.draw.line(surf, dark, (x, rect.y + 2), (x, rect.bottom - 3), 1)
+            pygame.draw.rect(surf, dark, (rect.right - 5, rect.y, 5, rect.h))
+        else:
+            for y in range(rect.y + 4, rect.bottom - 3, 4):
+                pygame.draw.line(surf, dark, (rect.x + 2, y), (rect.right - 3, y), 1)
+            pygame.draw.rect(surf, dark, (rect.x, rect.bottom - 5, rect.w, 5))
+        pygame.draw.line(surf, lerp_colour(colour, (255, 255, 255), 0.4), rect.topleft, rect.topright, 1)
+        pygame.draw.rect(surf, OUTLINE, rect, 2, border_radius=2)
+
+    def _render_port(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Level 4: a container port from above. A concrete yard with slab joints and
+        painted lanes, stacks of shipping containers under gantry cranes, and the harbour
+        along the top where a container ship and a tug go by."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
-        rng = random.Random(f"docks-{w}x{h}")
+        rng = random.Random(f"port-{w}x{h}")
         clearance = self._backdrop_clearance(rect)
-        seam = (96, 66, 44)
+        quay = 46  # water above this line
 
-        # Boardwalk: horizontal planks with staggered seams and nails
-        plank = 24
-        for i, y in enumerate(range(0, h, plank)):
-            base = lerp_colour((184, 136, 90), (160, 112, 72), (i * 7 % 3) / 2)
-            base = lerp_colour(base, (128, 90, 60), y / max(1, h) * 0.35)
-            pygame.draw.rect(surf, base, (0, y, w, plank))
-            pygame.draw.line(surf, seam, (0, y), (w, y), 2)
-            pygame.draw.line(surf, lerp_colour(base, (236, 200, 150), 0.35), (0, y + 2), (w, y + 2), 1)
-            x = -rng.uniform(0, 180)
-            while x < w:
-                x += rng.uniform(130, 230)
-                pygame.draw.line(surf, seam, (x, y), (x, y + plank), 2)
-                for dx in (-6, 6):
-                    for dy in (6, plank - 6):
-                        pygame.draw.circle(surf, (86, 64, 50), (x + dx, y + dy), 1)
-        for _ in range(w * h // 700):  # wood grain
-            x, y = rng.uniform(0, w), rng.uniform(0, h)
-            pygame.draw.line(surf, (146, 102, 66), (x, y), (x + rng.uniform(10, 30), y), 1)
+        # Concrete yard: gradient, slab joints, speckle and oil stains
+        for y in range(h):
+            pygame.draw.line(surf, lerp_colour((178, 182, 184), (146, 152, 158), y / max(1, h - 1)), (0, y), (w, y))
+        for x in range(0, w, 64):
+            pygame.draw.line(surf, (132, 138, 144), (x, quay), (x, h), 1)
+        for y in range(quay + 64, h, 64):
+            pygame.draw.line(surf, (132, 138, 144), (0, y), (w, y), 1)
+        for _ in range(w * h // 900):
+            surf.set_at((int(rng.uniform(0, w)), int(rng.uniform(quay, h))),
+                        (124, 130, 136) if rng.random() < 0.5 else (198, 202, 204))
+        stains = pygame.Surface((w, h), pygame.SRCALPHA)
+        for _ in range(max(6, w * h // 60000)):
+            x, y, r = rng.uniform(0, w), rng.uniform(quay + 20, h), rng.uniform(10, 26)
+            pygame.draw.ellipse(stains, (60, 64, 72, 38), (x - r, y - r * 0.6, r * 2, r * 1.2))
+        surf.blit(stains, (0, 0))
 
-        # Water slips (with boats) in the clearest open spots
-        slips: list[pygame.Rect] = []
-        for _ in range(max(3, w * h // 160000)):
-            best = None
-            for _ in range(260):
-                sw, sh = rng.uniform(170, 240), rng.uniform(86, 116)
-                x, y = rng.uniform(sw / 2 + 8, w - sw / 2 - 8), rng.uniform(sh / 2 + 8, h - sh / 2 - 8)
-                cand = pygame.Rect(0, 0, sw, sh)
-                cand.center = (x, y)
-                if any(cand.inflate(40, 40).colliderect(s) for s in slips):
-                    continue
-                c = self._clear_box(clearance, x, y, sw + 16, sh + 16)
-                if best is None or c > best[0]:
-                    best = (c, cand)
-            if best is None or best[0] < 6:
-                break
-            slips.append(best[1])
-        boats = []
-        for s in slips:
-            pygame.draw.rect(surf, OUTLINE, s.inflate(8, 8), border_radius=6)
-            pygame.draw.rect(surf, (44, 116, 168), s, border_radius=4)
-            pygame.draw.rect(surf, (64, 150, 200), s.inflate(-14, -14), border_radius=4)
-            for k in range(5):  # pilings along the long sides
-                px = s.x + 6 + (s.w - 12) * k / 4
-                for py in (s.top - 4, s.bottom + 4):
-                    pygame.draw.circle(surf, OUTLINE, (px, py), 7)
-                    pygame.draw.circle(surf, (120, 84, 56), (px, py), 5)
-                    pygame.draw.circle(surf, (150, 110, 74), (px - 1, py - 1), 2)
-            boats.append((s.centerx + rng.uniform(-s.w * 0.12, s.w * 0.12), s.centery,
-                          min(s.w * 0.62, 130), rng.choice([(236, 92, 104), (76, 170, 236), (250, 250, 240),
-                                                           (252, 200, 74)]),
-                          rng.choice([-1, 1]), rng.uniform(0, 6.28)))
+        # Painted yellow lane lines, broken wherever they'd run under people or links
+        for k in range(1, 4):
+            y = quay + (h - quay) * k / 4
+            for x in range(0, w, 34):
+                if clearance(x + 10, y) > 8:
+                    pygame.draw.line(surf, (226, 192, 70), (x, y), (x + 20, y), 3)
 
-        def ok(x, y, r):
-            if clearance(x, y) <= r + 6:
-                return False
-            return not any(s.inflate(r * 2 + 16, r * 2 + 16).collidepoint(x, y) for s in slips)
+        def box_ok(cx, cy, bw, bh, taken):
+            r = pygame.Rect(0, 0, bw, bh)
+            r.center = (cx, cy)
+            if r.top < quay + 24 or r.bottom > h - 6 or r.left < 6 or r.right > w - 6:
+                return None
+            if any(r.inflate(30, 30).colliderect(t) for t in taken):
+                return None
+            pad = r.inflate(14, 14)  # sample every ~10px so no line can slip between samples
+            nx, ny = max(2, pad.w // 10 + 1), max(2, pad.h // 10 + 1)
+            clear = all(clearance(pad.x + pad.w * a / (nx - 1), pad.y + pad.h * b / (ny - 1)) > 4
+                        for a in range(nx) for b in range(ny))
+            return r if clear else None
 
-        # Clutter: crates, barrels, rope coils, life rings, bollards
-        for x, y, r in sorted(self._scatter(rng, w, h, max(14, w * h // 26000), (9, 16), ok), key=lambda p: p[1]):
-            kind = rng.random()
-            if kind < 0.3:  # crate (sometimes a stack)
-                for k in range(1 if rng.random() < 0.6 else 2):
-                    c = pygame.Rect(0, 0, r * 1.7, r * 1.7)
-                    c.center = (x + k * r * 0.5, y - k * r * 0.9)
-                    pygame.draw.rect(surf, OUTLINE, c.inflate(4, 4), border_radius=3)
-                    pygame.draw.rect(surf, (212, 160, 96), c, border_radius=2)
-                    pygame.draw.rect(surf, (168, 120, 70), c, 2, border_radius=2)
-                    pygame.draw.line(surf, (168, 120, 70), c.topleft, c.bottomright, 3)
-                    pygame.draw.line(surf, (168, 120, 70), c.topright, c.bottomleft, 3)
-            elif kind < 0.5:  # barrel, seen from above
-                pygame.draw.circle(surf, OUTLINE, (x, y), r + 2)
-                pygame.draw.circle(surf, (150, 92, 56), (x, y), r)
-                pygame.draw.circle(surf, (96, 96, 104), (x, y), r * 0.82, 2)
-                pygame.draw.circle(surf, (176, 116, 72), (x, y), r * 0.55)
-            elif kind < 0.68:  # rope coil
-                for k, rr in enumerate((r, r * 0.72, r * 0.45)):
-                    pygame.draw.circle(surf, OUTLINE, (x, y), rr + 1, 3)
-                    pygame.draw.circle(surf, (226, 200, 140) if k % 2 == 0 else (200, 170, 110), (x, y), rr, 2)
-            elif kind < 0.84:  # life ring
-                pygame.draw.circle(surf, OUTLINE, (x, y), r + 2)
-                for k in range(8):
-                    a0, a1 = k * math.pi / 4, (k + 1) * math.pi / 4
-                    seg = [(x + math.cos(a0 + t * (a1 - a0) / 4) * r, y + math.sin(a0 + t * (a1 - a0) / 4) * r)
-                           for t in range(5)]
-                    seg += [(x + math.cos(a1 - t * (a1 - a0) / 4) * r * 0.55,
-                             y + math.sin(a1 - t * (a1 - a0) / 4) * r * 0.55) for t in range(5)]
-                    pygame.draw.polygon(surf, (236, 72, 80) if k % 2 == 0 else (252, 250, 244), seg)
-                pygame.draw.circle(surf, OUTLINE, (x, y), r * 0.55 - 1, 2)
-            else:  # bollard
-                pygame.draw.circle(surf, OUTLINE, (x, y), r * 0.8 + 2)
-                pygame.draw.circle(surf, (60, 66, 78), (x, y), r * 0.8)
-                pygame.draw.circle(surf, (110, 118, 132), (x - r * 0.25, y - r * 0.25), r * 0.3)
+        # Hatched no-parking zones
+        taken: list[pygame.Rect] = []
+        for _ in range(max(2, w * h // 300000)):
+            for _ in range(200):
+                r = box_ok(rng.uniform(0, w), rng.uniform(quay, h), rng.uniform(60, 100), rng.uniform(34, 50), taken)
+                if r:
+                    zone = pygame.Surface(r.size, pygame.SRCALPHA)
+                    for d in range(-r.h, r.w, 14):
+                        pygame.draw.line(zone, (226, 192, 70, 200), (d, r.h), (d + r.h, 0), 5)
+                    surf.blit(zone, r.topleft)
+                    pygame.draw.rect(surf, (226, 192, 70), r, 3)
+                    taken.append(r)
+                    break
 
-        gulls = [(rng.uniform(0, w), rng.uniform(30, h - 30), rng.uniform(40, 70), rng.uniform(0, 6.28))
-                 for _ in range(4)]
-        return surf, {"slips": slips, "boats": boats, "gulls": gulls}
+        # Container stacks, some under a gantry crane
+        cranes = []
+        for _ in range(max(5, w * h // 60000)):
+            rows, cols = rng.choice([(2, 1), (3, 1), (2, 2), (3, 2), (4, 1)])
+            long = rng.random() < 0.7
+            cw, ch = (46, 17) if long else (24, 17)
+            bw, bh = cols * (cw + 2), rows * (ch + 2)
+            for _ in range(200):
+                r = box_ok(rng.uniform(0, w), rng.uniform(quay, h), bw, bh + 24, taken)
+                if r:
+                    block = pygame.Rect(0, 0, bw, bh)
+                    block.center = r.center
+                    pygame.draw.rect(surf, (118, 124, 130), block.inflate(8, 8), border_radius=3)
+                    for i in range(rows):
+                        for j in range(cols):
+                            c = pygame.Rect(block.x + j * (cw + 2), block.y + i * (ch + 2), cw, ch)
+                            self._draw_container(surf, c, rng.choice(self.CONTAINER_COLOURS))
+                    if rng.random() < 0.6:
+                        cranes.append((block, rng.uniform(0, 6.28), rng.uniform(0.3, 0.6)))
+                    taken.append(r)
+                    break
 
-    def _animate_docks(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        # The quay: water, a concrete lip with bollards and tyre fenders
+        for y in range(quay):
+            pygame.draw.line(surf, lerp_colour((28, 86, 118), (46, 124, 156), y / quay), (0, y), (w, y))
+        pygame.draw.rect(surf, (104, 108, 116), (0, quay - 2, w, 8))
+        pygame.draw.line(surf, OUTLINE, (0, quay - 3), (w, quay - 3), 2)
+        pygame.draw.line(surf, (236, 200, 70), (0, quay + 10), (w, quay + 10), 3)
+        for x in range(30, w, 120):
+            pygame.draw.rect(surf, OUTLINE, (x + 50, quay - 12, 10, 12), border_radius=3)
+            pygame.draw.rect(surf, (40, 40, 46), (x + 52, quay - 10, 6, 8), border_radius=2)
+            pygame.draw.circle(surf, OUTLINE, (x, quay + 2), 6)
+            pygame.draw.circle(surf, (90, 96, 108), (x, quay + 2), 4)
+
+        ship = [rng.choice(self.CONTAINER_COLOURS) for _ in range(24)]
+        return surf, {"quay": quay, "cranes": cranes, "ship": ship}
+
+    def _animate_port(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
         t = self.elapsed
         ox, oy = rect.topleft
-        for k, s in enumerate(extra["slips"]):  # ripples drifting across each slip
-            for j in range(4):
-                fx = ((t * 14 + j * s.w / 4 + k * 37) % (s.w - 30)) + 15
-                fy = s.y + 14 + (j * 2 + 1) * (s.h - 28) / 8
-                pygame.draw.line(surface, (150, 206, 236), (ox + s.x + fx, oy + fy), (ox + s.x + fx + 12, oy + fy), 2)
-        for x, y, length, colour, facing, phase in extra["boats"]:
-            bob = math.sin(t * 1.6 + phase) * 2.5
-            sway = math.sin(t * 0.7 + phase) * 4
-            self._draw_boat(surface, ox + x + sway, oy + y + bob, length, colour, facing)
-        for x0, y0, speed, phase in extra["gulls"]:  # gulls gliding across
-            x = ox + (x0 + t * speed) % (rect.w + 80) - 40
-            y = oy + y0 + math.sin(t * 0.8 + phase) * 18
-            flap = math.sin(t * 7 + phase) * 5
-            wing = [(x - 11, y - 3 - flap), (x - 4, y + 1), (x, y - 1), (x + 4, y + 1), (x + 11, y - 3 - flap)]
-            pygame.draw.lines(surface, OUTLINE, False, wing, 5)
-            pygame.draw.lines(surface, (250, 250, 250), False, wing, 3)
+        quay = extra["quay"]
+        old_clip = surface.get_clip()
+        surface.set_clip(pygame.Rect(ox, oy, rect.w, quay - 3).clip(old_clip))
+        for k in range(16):  # ripples drifting on the harbour
+            x = ox + (k * 97 + t * 12) % (rect.w + 40) - 20
+            y = oy + 8 + (k * 13) % (quay - 16)
+            pygame.draw.line(surface, (110, 176, 206), (x, y), (x + 12, y), 2)
+        # A container ship sliding along the harbour, and a tug going the other way
+        length, beam = 300, 30
+        sx = ox + (t * 16) % (rect.w + length + 200) - length - 100
+        sy = oy + quay / 2 - 2
+        for k in range(3):  # wake
+            pygame.draw.line(surface, WAVE_FOAM, (sx - 20 - k * 22, sy - 8 + k * 2), (sx - 4 - k * 22, sy - 8 + k * 2), 2)
+            pygame.draw.line(surface, WAVE_FOAM, (sx - 20 - k * 22, sy + 8 - k * 2), (sx - 4 - k * 22, sy + 8 - k * 2), 2)
+        hull = [(sx, sy - beam / 2), (sx + length - 40, sy - beam / 2), (sx + length, sy),
+                (sx + length - 40, sy + beam / 2), (sx, sy + beam / 2)]
+        pygame.draw.polygon(surface, (150, 44, 52), hull)
+        pygame.draw.polygon(surface, OUTLINE, hull, 3)
+        bridge = pygame.Rect(sx + 8, sy - 10, 26, 20)
+        pygame.draw.rect(surface, (244, 244, 238), bridge, border_radius=3)
+        pygame.draw.rect(surface, OUTLINE, bridge, 2, border_radius=3)
+        for i, colour in enumerate(extra["ship"]):
+            col, row = divmod(i, 2)
+            c = pygame.Rect(sx + 40 + col * 18, sy - 11 + row * 11, 17, 10)
+            if c.right < sx + length - 44:
+                pygame.draw.rect(surface, colour, c)
+                pygame.draw.rect(surface, OUTLINE, c, 1)
+        tx = ox + rect.w - (t * 26 + 400) % (rect.w + 160) + 80
+        self._draw_boat(surface, tx, oy + quay / 2 + 4, 44, (236, 150, 48), -1)
+        surface.set_clip(old_clip)
+        # Gantry cranes rolling back and forth over their stacks, trolley going up and down
+        for block, phase, speed in extra["cranes"]:
+            span = max(0, block.w - 26)
+            cx = ox + block.x + 13 + span * (0.5 + 0.5 * math.sin(t * speed + phase))
+            top, bottom = oy + block.y - 9, oy + block.bottom + 9
+            for x in (cx - 13, cx + 13):  # legs / girders
+                pygame.draw.line(surface, OUTLINE, (x, top), (x, bottom), 7)
+                pygame.draw.line(surface, (252, 196, 52), (x, top), (x, bottom), 3)
+            for y in (top, bottom):
+                pygame.draw.line(surface, OUTLINE, (cx - 15, y), (cx + 15, y), 7)
+                pygame.draw.line(surface, (252, 196, 52), (cx - 13, y), (cx + 13, y), 3)
+            ty = top + 6 + (bottom - top - 12) * (0.5 + 0.5 * math.sin(t * speed * 1.7 + phase * 2))
+            trolley = pygame.Rect(0, 0, 20, 10)
+            trolley.center = (cx, ty)
+            pygame.draw.rect(surface, (60, 66, 78), trolley, border_radius=2)
+            pygame.draw.rect(surface, OUTLINE, trolley, 2, border_radius=2)
 
     def _render_flood(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
         """Level 5: a flooded seaside town at sunset; rooftops and treetops poke out of
@@ -1871,22 +1967,30 @@ class NetworkGameUI:
             warm = lerp_colour((255, 214, 160), (170, 170, 230), y / max(1, h))
             pygame.draw.line(surf, warm, (x, y), (x + rng.uniform(8, 30), y), 1)
 
-        def ok(x, y, r):
-            return clearance(x, y) > r + 8
-
         # Lighthouse on a rocky islet in the clearest corner
+        def lighthouse_fp(lx: float, ly: float) -> list:
+            return [(lx, ly + 6, 60), (lx, ly - 40, 24), (lx, ly - 80, 20)]
+
+        taken: list = []
         lighthouse = None
         best = None
-        for cx, cy in ((70, 130), (w - 70, 130), (70, h - 50), (w - 70, h - 50), (w / 2, 130), (w / 2, h - 50)):
-            c = self._clear_box(clearance, cx, cy - 40, 90, 130)
+        for cx, cy in ((80, 130), (w - 80, 130), (80, h - 50), (w - 80, h - 50), (w / 2, 130), (w / 2, h - 50)):
+            c = min(clearance(fx, fy) - fr for fx, fy, fr in lighthouse_fp(cx, cy))
             if best is None or c > best[0]:
                 best = (c, cx, cy)
-        if best and best[0] > 0:
+        if best and best[0] > 4:
             _, lx, ly = best
-            for dx, dy, r in ((-22, 6, 22), (18, 8, 20), (0, -2, 26)):
-                pygame.draw.circle(surf, OUTLINE, (lx + dx, ly + dy), r + 2)
-                pygame.draw.circle(surf, (112, 106, 120), (lx + dx, ly + dy), r)
-                pygame.draw.circle(surf, (146, 140, 152), (lx + dx - r * 0.3, ly + dy - r * 0.3), r * 0.35)
+            taken.extend(lighthouse_fp(lx, ly))
+            # A low, wide, jagged islet (flat slabs, not round boulders)
+            islet = [(lx - 50, ly + 10), (lx - 42, ly - 2), (lx - 28, ly - 6), (lx - 16, ly - 3),
+                     (lx - 4, ly - 8), (lx + 12, ly - 5), (lx + 26, ly - 9), (lx + 40, ly - 2),
+                     (lx + 52, ly + 8), (lx + 30, ly + 14), (lx + 6, ly + 12), (lx - 22, ly + 15)]
+            pygame.draw.ellipse(surf, (246, 236, 236), (lx - 60, ly + 4, 120, 18), 2)  # foam
+            pygame.draw.polygon(surf, (112, 106, 120), islet)
+            for facet in ([(lx - 40, ly), (lx - 28, ly - 4), (lx - 18, ly + 1), (lx - 32, ly + 4)],
+                          [(lx + 14, ly - 3), (lx + 26, ly - 7), (lx + 36, ly - 1), (lx + 22, ly + 2)]):
+                pygame.draw.polygon(surf, (146, 140, 152), facet)
+            pygame.draw.polygon(surf, OUTLINE, islet, 3)
             tower = [(lx - 13, ly), (lx + 13, ly), (lx + 8, ly - 66), (lx - 8, ly - 66)]
             pygame.draw.polygon(surf, OUTLINE, [(x + (2 if x > lx else -2), y + (2 if y >= ly else -2)) for x, y in tower])
             pygame.draw.polygon(surf, (250, 246, 238), tower)
@@ -1901,12 +2005,9 @@ class NetworkGameUI:
             pygame.draw.polygon(surf, (222, 70, 80), [(lx - 10, ly - 86), (lx + 10, ly - 86), (lx, ly - 95)])
             lighthouse = (lx, ly - 74)
 
-        def ok_house(x, y, r):
-            return ok(x, y, r) and clearance(x, y - r * 0.9) > r + 4 and (
-                lighthouse is None or math.hypot(x - lighthouse[0], y - lighthouse[1] - 50) > r + 70)
-
         # Half-sunk houses (roof, chimney, a window above the waterline), back to front
-        houses = self._scatter(rng, w, h, max(6, w * h // 70000), (20, 30), ok_house, y_min=60)
+        houses = self._scatter(rng, w, h, max(6, w * h // 70000), (20, 30), clearance, taken,
+                               lambda x, y, r: [(x, y - r * 0.6, r * 1.3 + 6)], gap=12)
         rings = []
         for x, y, r in sorted(houses, key=lambda p: p[1]):
             wall = pygame.Rect(0, 0, r * 1.8, r * 0.8)
@@ -1932,12 +2033,9 @@ class NetworkGameUI:
             pygame.draw.line(surf, (246, 236, 236), (wall.x - 6, y), (wall.right + 6, y), 2)
             rings.append((x, y, wall.w / 2 + 10))
 
-        # Treetops poking out of the water (not on top of the houses)
-        def ok_tree(x, y, r):
-            return ok_house(x, y, r) and all(math.hypot(x - hx, y - (hy - hr * 0.5)) > r + hr * 1.3
-                                             for hx, hy, hr in houses)
-
-        for x, y, r in self._scatter(rng, w, h, max(6, w * h // 60000), (12, 20), ok_tree, y_min=40):
+        # Treetops poking out of the water
+        for x, y, r in self._scatter(rng, w, h, max(6, w * h // 60000), (12, 20), clearance, taken,
+                                     lambda x, y, r: [(x, y + r * 0.1, r * 1.45)], gap=12):
             pygame.draw.ellipse(surf, (64, 70, 128), (x - r * 1.3, y + r * 0.3, r * 2.6, r * 0.9))
             for dx, dy, br in ((0, -r * 0.3, r), (-r * 0.6, r * 0.1, r * 0.7), (r * 0.6, r * 0.1, r * 0.7)):
                 pygame.draw.circle(surf, OUTLINE, (x + dx, y + dy), br + 2)
@@ -1947,14 +2045,10 @@ class NetworkGameUI:
             pygame.draw.circle(surf, lerp_colour(shade, (250, 210, 160), 0.4), (x - r * 0.3, y - r * 0.6), r * 0.35)
             rings.append((x, y + r * 0.6, r * 1.4))
 
-        # Floating junk that bobs and drifts (drawn each frame)
-        taken = [(x, y, r) for x, y, r in houses]
-        if lighthouse is not None:
-            taken.append((lighthouse[0], lighthouse[1] + 74, 50))  # the rocky islet
+        # Floating junk that bobs and drifts (drawn each frame; footprint covers the drift)
         debris = []
-        for x, y, r in self._scatter(rng, w, h, max(8, w * h // 50000), (10, 14),
-                                     lambda x, y, r: ok(x, y, r + 10) and all(math.hypot(x - a, y - b) > r + c + 14
-                                                                            for a, b, c in taken)):
+        for x, y, r in self._scatter(rng, w, h, max(8, w * h // 50000), (10, 14), clearance, taken,
+                                     lambda x, y, r: [(x, y, r + 14)]):
             debris.append((x, y, rng.choice(["duck", "plank", "barrel", "ball"]), rng.uniform(0, 6.28),
                            rng.choice([(252, 214, 64), (236, 92, 104), (76, 170, 236)])))
         return surf, {"debris": debris, "lighthouse": lighthouse, "rings": rings}
@@ -2051,26 +2145,13 @@ class NetworkGameUI:
                                 [(x0, 0), (x0 + band, 0), (x0 + band - h * 0.4, h), (x0 - h * 0.4, h)])
         park.blit(stripes, (0, 0))
 
-        # Where the people and links are (local coords), so decorations avoid them
-        vp = rect.inflate(4, 4)
-        nodes = [(x - rect.x, y - rect.y)
-                 for x, y in (self.node_pos(n, vp) for n in self.level.graph.nodes.values())]
-        segs = []
-        for e in self.level.graph.edges:
-            ax, ay = self.node_pos(e.node_a, vp)
-            bx, by = self.node_pos(e.node_b, vp)
-            segs.append((ax - rect.x, ay - rect.y, bx - rect.x, by - rect.y))
-
-        def clearance(x: float, y: float) -> float:
-            d = min((math.hypot(x - nx, y - ny) - 40 for nx, ny in nodes), default=1e9)
-            for s in segs:
-                d = min(d, dist_point_to_segment(x, y, *s))
-            return d
+        clearance = self._backdrop_clearance(rect)  # keeps decorations off people and links
 
         # Winding gravel path across the lawn
-        path_y = h * 0.78
-        pts = [(x, path_y + math.sin(x * 0.006 + 1.0) * h * 0.08 + math.sin(x * 0.017) * 10)
-               for x in range(-20, w + 30, 12)]
+        def path_y(x: float) -> float:
+            return h * 0.78 + math.sin(x * 0.006 + 1.0) * h * 0.08 + math.sin(x * 0.017) * 10
+
+        pts = [(x, path_y(x)) for x in range(-20, w + 30, 12)]
         pygame.draw.lines(park, (150, 132, 98), False, pts, 46)
         pygame.draw.lines(park, (222, 204, 160), False, pts, 38)
         for _ in range(w // 6):
@@ -2087,7 +2168,7 @@ class NetworkGameUI:
                     for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)))
             if best is None or c > best[0]:
                 best = (c, x, y)
-        if best and best[0] > 10:
+        if best and best[0] > 0:
             _, x, y = best
             pond = (x, y, pw, ph)
             body = pygame.Rect(0, 0, pw, ph)
@@ -2102,18 +2183,23 @@ class NetworkGameUI:
                 pygame.draw.circle(park, (70, 150, 80), (lx, ly), 7)
                 pygame.draw.polygon(park, (84, 156, 204), [(lx, ly), (lx + 8, ly - 3), (lx + 8, ly + 3)])
 
-        def free(x: float, y: float, r: float) -> bool:
-            if clearance(x, y) < r:
-                return False
-            if pond and ((x - pond[0]) / (pond[2] / 2 + r)) ** 2 + ((y - pond[1]) / (pond[3] / 2 + r)) ** 2 < 1:
-                return False
-            return min(abs(y - py) for px, py in pts if abs(px - x) < 12) > 26 + r * 0.5
+        def free(fp) -> bool:  # off the pond and the gravel path
+            for cx, cy, cr in fp:
+                if abs(cy - path_y(cx)) < 26 + cr:
+                    return False
+                if pond and ((cx - pond[0]) / (pond[2] / 2 + cr + 8)) ** 2 + \
+                        ((cy - pond[1]) / (pond[3] / 2 + cr + 8)) ** 2 < 1:
+                    return False
+            return True
+
+        taken: list = []
+        trees = self._scatter(rng, w, h, max(8, w * h // 45000), (22, 34), clearance, taken,
+                              lambda x, y, r: [(x, y, r * 1.35)], free)
+        beds = self._scatter(rng, w, h, w * h // 16000, (10, 10), clearance, taken,
+                             lambda x, y, r: [(x, y - 2, 18)], free, gap=3)
 
         # Flower beds and bushes
-        for _ in range(w * h // 9000):
-            x, y = rng.uniform(0, w), rng.uniform(0, h)
-            if not free(x, y, 10):
-                continue
+        for x, y, _ in beds:
             if rng.random() < 0.35:
                 for dx, dy, r in ((-8, 2, 10), (8, 2, 10), (0, -5, 11)):
                     pygame.draw.circle(park, OUTLINE, (x + dx, y + dy), r + 2)
@@ -2128,14 +2214,6 @@ class NetworkGameUI:
                     pygame.draw.circle(park, (250, 200, 70), (fx, fy), 1)
 
         # Trees, drawn back to front so lower ones overlap higher ones
-        trees = []
-        for _ in range(500):
-            if len(trees) >= max(8, w * h // 45000):
-                break
-            x, y = rng.uniform(10, w - 10), rng.uniform(10, h - 10)
-            r = rng.uniform(22, 34)
-            if free(x, y, r + 8) and all(math.hypot(x - tx, y - ty) > r + tr for tx, ty, tr in trees):
-                trees.append((x, y, r))
         for x, y, r in sorted(trees, key=lambda t: t[1]):
             pygame.draw.ellipse(park, (66, 128, 62), (x - r, y + r * 0.55, r * 2, r * 0.7))
             pygame.draw.rect(park, OUTLINE, (x - 6, y, 12, r * 0.9), border_radius=3)
@@ -2291,7 +2369,7 @@ class NetworkGameUI:
         path = self._leg_path(plan, leg)
         mx, my = self.mouse
         node, _ = self.hit_test(self.mouse, vp)
-        preview = self._splice(path, i, node) if node is not None else None
+        preview = self._splice(path, i, node, self._leg_full_edges(plan, leg)) if node is not None else None
         if preview is not None:
             if under:
                 for x, y in zip(preview, preview[1:]):
@@ -2346,10 +2424,11 @@ class NetworkGameUI:
         elif self.hover_cat is not None:
             n = self.hover_cat.cat_ticks
             tip = f"Cat! Snatches a pigeon a tick for {n} more tick{'s' if n != 1 else ''}"
-        elif self.hover_lane is not None:
+        elif self.hover_lane is not None and self.hover_lane[0] is not self.selected_plan:
             n = self.plans.index(self.hover_lane[0]) + 1
             tip = (f"Drag Route {n}'s ACK route onto someone to send its ACKs that way"
                    if self.hover_lane[1] == "back" else f"Drag Route {n} onto someone to send it that way")
+            tip += "  ·  click it to delete it"
         else:
             return
         txt = self.font_small.render(tip, True, OUTLINE)
@@ -2809,7 +2888,7 @@ class NetworkGameUI:
 
     def _draw_level_intro(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
         age = self.elapsed - self.level_started
-        if age > INTRO_SECONDS or self.show_help:
+        if age > INTRO_SECONDS:
             return
         slide = ease_out_back(age / 0.5)
         alpha = 255 if age < INTRO_SECONDS - 0.6 else int(255 * (INTRO_SECONDS - age) / 0.6)
@@ -2824,245 +2903,6 @@ class NetworkGameUI:
         card.blit(tag, tag.get_rect(centerx=w // 2, top=60))
         card.set_alpha(alpha)
         surface.blit(card, card.get_rect(centerx=viewport.centerx, top=int(viewport.y - 100 + 130 * slide)))
-
-    # ---- side panel
-
-    def _draw_inspector(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
-        draw_cartoon_panel(surface, rect, bg=PANEL_BG, radius=14, shadow_offset=4)
-        x, y, w = rect.x + 16, rect.y + 14, rect.w - 32
-        mouse = pygame.mouse.get_pos()
-
-        surface.blit(self.font_badge.render(self.level.name.upper(), True, ACCENT_AMBER), (x, y))
-        y += 18
-        surface.blit(self.font_heading.render("ROUTES", True, TEXT_PRIMARY), (x, y))
-        hint = self.font_small.render("+/- = pigeons per send", True, TEXT_DIM)
-        surface.blit(hint, hint.get_rect(right=rect.right - 16, top=y + 2))
-        y += 22
-        planned = sum(p.count for p in self.plans)
-        surface.blit(self.font_small.render(
-            f"{planned} pigeons per send  ·  {len(self.sim.unsent)} still need an ack", True, TEXT_DIM), (x, y))
-        y += 18
-
-        rows = self.plan_rows(rect)
-        for i, (plan, r) in enumerate(rows):
-            row = r["row"]
-            focused = plan is self.selected_plan or (self.hover_lane and self.hover_lane[:2] == (plan, "out"))
-            pygame.draw.rect(surface, (34, 52, 80) if focused else PANEL_INNER, row, border_radius=8)
-            editing = plan is self.editing_plan
-            pygame.draw.rect(surface, BACK_COLOUR if editing else plan.colour, row,
-                             width=3 if focused else 2, border_radius=8)
-            pygame.draw.rect(surface, plan.colour, (row.x, row.y, 6, row.h), border_radius=3)
-            title = self.font_heading.render(f"Route {i + 1}", True, plan.colour)
-            surface.blit(title, (row.x + 12, row.y + 4))
-            if self._plan_cat_edges(plan):
-                warn = r["warn"]
-                pulse = 0.5 + 0.5 * math.sin(self.elapsed * 6)
-                pygame.draw.rect(surface, lerp_colour(ACCENT_RED, (255, 160, 150), pulse), warn, border_radius=6)
-                pygame.draw.rect(surface, OUTLINE, warn, width=2, border_radius=6)
-                t = self.font_badge.render("⚠ CAT", True, OUTLINE)
-                surface.blit(t, t.get_rect(center=warn.center))
-            else:
-                surface.blit(self.font_small.render(f"{plan.sent} sent", True, TEXT_DIM),
-                             (row.x + 18 + title.get_width(), row.y + 7))
-            old_clip = surface.get_clip()
-            surface.set_clip(pygame.Rect(row.x + 10, row.y, row.w - 16, row.h))
-            surface.blit(self.font_small.render("→ " + plan.label, True, TEXT_MUTED), (row.x + 12, row.y + 25))
-            back = r["back"]
-            hover = back.collidepoint(mouse)
-            if plan.ack_route:
-                back_txt = "← ACKs fly their own route (below)"
-                col = BACK_COLOUR if editing else TEXT_DIM
-            else:
-                back_txt = "← " + plan.back_label + ("   (click to give ACKs their own route)" if hover else "")
-                col = BACK_COLOUR if (hover or editing) else TEXT_DIM
-            surface.blit(self.font_small.render(back_txt, True, col), (row.x + 12, row.y + 41))
-            surface.set_clip(old_clip)
-            if "ack_row" in r:
-                self._draw_ack_row(surface, plan, i, r, mouse)
-            for key, text in (("split", "Split"), ("minus", "-"), ("plus", "+"), ("remove", "x")):
-                b = r[key]
-                accent = ACCENT_RED if key == "remove" else plan.colour
-                pygame.draw.rect(surface, (42, 60, 88) if b.collidepoint(mouse) else (26, 40, 62), b, border_radius=5)
-                pygame.draw.rect(surface, accent, b, width=2, border_radius=5)
-                t = (self.font_badge if key == "split" else self.font_heading).render(text, True, TEXT_PRIMARY)
-                surface.blit(t, t.get_rect(center=b.center))
-            count = self.font_heading.render(str(plan.count), True, TEXT_PRIMARY)
-            surface.blit(count, count.get_rect(center=r["count"].center))
-
-        if rows:
-            y = rows[-1][1]["bottom"].bottom + 6
-        else:
-            y = self._draw_wrapped_text(surface, "No routes yet. Click HQ on the map for the quickest route, or click people to go via them.",
-                                        self.font_small, TEXT_MUTED, x, y + 2, w) + 4
-        if len(self.plans) > MAX_PLAN_ROWS:
-            surface.blit(self.font_small.render(f"+{len(self.plans) - MAX_PLAN_ROWS} more (remove some to edit)",
-                                                True, TEXT_DIM), (x, y))
-            y += 18
-
-        y = self._draw_draft_card(surface, x, y + 4, w, mouse)
-
-        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 2)
-        y += 12
-        y = self._draw_packet_grid(surface, rect, x, y, w)
-        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 2)
-        y += 12
-        y = self._draw_selection_info(surface, x, y, w, mouse)
-
-        footer_y = rect.bottom - 66
-        if footer_y > y + 8:
-            pygame.draw.line(surface, PANEL_BORDER, (x, footer_y - 8), (rect.right - 16, footer_y - 8), 2)
-            for i, line in enumerate((
-                "Click people: draw  ·  Drag a route: reroute",
-                "Split: copy a route  ·  R + click: reboot",
-                "Space send  ·  Enter step  ·  H + click: halt  ·  ? help",
-            )):
-                surface.blit(self.font_small.render(line, True, TEXT_DIM), (x, footer_y + i * 18))
-
-    def _draw_ack_row(self, surface, plan: RoutePlan, i: int, r: dict, mouse) -> None:
-        """A route's own ACK route, shown as a route row of its own under its sender."""
-        row, colour = r["ack_row"], plan.colour
-        focused = (self.hover_lane and self.hover_lane[:2] == (plan, "back")) or plan is self.selected_plan
-        pygame.draw.rect(surface, (34, 52, 80) if focused else PANEL_INNER, row, border_radius=8)
-        pygame.draw.rect(surface, colour, row, width=3 if focused else 2, border_radius=8)
-        pygame.draw.rect(surface, colour, (row.x, row.y, 6, row.h), border_radius=3)
-        # little elbow joining it to its sender's row
-        pygame.draw.lines(surface, colour, False, [(row.x - 8, row.y - 6), (row.x - 8, row.centery), (row.x, row.centery)], 2)
-        title = self.font_heading.render(f"Route {i + 1} ACKs", True, colour)
-        surface.blit(title, (row.x + 12, row.y + 4))
-        old_clip = surface.get_clip()
-        surface.set_clip(pygame.Rect(row.x + 10, row.y, row.w - 16, row.h))
-        surface.blit(self.font_small.render("← " + plan.back_label, True, TEXT_MUTED), (row.x + 12, row.y + 24))
-        surface.set_clip(old_clip)
-        for key, text, accent in (("ack_redraw", "Redraw", colour), ("ack_remove", "x", ACCENT_RED)):
-            b = r[key]
-            pygame.draw.rect(surface, (42, 60, 88) if b.collidepoint(mouse) else (26, 40, 62), b, border_radius=5)
-            pygame.draw.rect(surface, accent, b, width=2, border_radius=5)
-            t = (self.font_badge if key == "ack_redraw" else self.font_heading).render(text, True, TEXT_PRIMARY)
-            surface.blit(t, t.get_rect(center=b.center))
-
-    def _draw_draft_card(self, surface, x: int, y: int, w: int, mouse) -> int:
-        """The route being drawn, with Same way back / Cancel while on the way home."""
-        self._same_way_btn_rect = None
-        self._cancel_btn_rect = None
-        if self.editing_plan is not None:
-            heading = f"NEW WAY BACK FOR ROUTE {self.plans.index(self.editing_plan) + 1}"
-        elif self.drawing_back:
-            heading = f"ROUTE {len(self.plans) + 1}: THE WAY BACK"
-        elif len(self.route) > 1:
-            heading = f"ROUTE {len(self.plans) + 1}: OUT TO " + (
-                self.level.dest.name.upper() if len(self.level.dests) == 1 else "AN HQ")
-        else:
-            heading = "NEW ROUTE"
-        surface.blit(self.font_heading.render(heading, True, TEXT_PRIMARY), (x, y))
-        y += 20
-        out = self.draft_out()
-        if len(out) > 1:
-            out_txt = "→ " + " › ".join(n.name for n in out) + ("" if self._is_hq(out[-1]) else " › ...")
-            y = self._draw_wrapped_text(surface, out_txt, self.font_body,
-                                        TEXT_MUTED if self.drawing_back else ACCENT_CYAN, x, y, w)
-        if self.drawing_back:
-            back_txt = "← " + " › ".join(n.name for n in self.ack_draw_route) + " › ..."
-            y = self._draw_wrapped_text(surface, back_txt, self.font_body, BACK_COLOUR, x, y, w)
-            y += 4
-            same = Button(pygame.Rect(x, y, w - 92, 30), "↩ Same way back", True, BACK_COLOUR)
-            cancel = Button(pygame.Rect(x + w - 84, y, 84, 30), "Cancel", True, ACCENT_RED)
-            for b in (same, cancel):
-                b.draw(surface, self.font_body, b.rect.collidepoint(mouse))
-            self._same_way_btn_rect, self._cancel_btn_rect = same.rect, cancel.rect
-            y += 38
-            hint = (f"Or click people to bring the acks home a different way; "
-                    f"click {self.level.source.name} to finish.")
-        elif len(self.route) > 1:
-            hint = f"Click more stops, or {self._hq_names()} to head back. Backspace undoes."
-        else:
-            hint = (f"Click anyone: the route finds its own way there. Click {self._hq_names()} "
-                    "to finish the trip out, then choose the way back.")
-        y = self._draw_wrapped_text(surface, hint, self.font_small, TEXT_DIM, x, y, w)
-        return y + 8
-
-    def _draw_packet_grid(self, surface, rect: pygame.Rect, x: int, y: int, w: int) -> int:
-        picked = len(self.selected_packets)
-        head = "PIGEONS" + (f"  ·  {picked} picked" if picked else "")
-        surface.blit(self.font_heading.render(head, True, TEXT_PRIMARY), (x, y))
-        y += 20
-        s = self.sim
-        in_air = sum(1 for p in s.packets.values() if p.times_sent and not p.acked)
-        surface.blit(self.font_small.render(
-            f"Home: {len(s.acked)}/{s.num_packets}  ·  delivered {len(s.delivered)}  ·  waiting {in_air}",
-            True, ACCENT_GREEN), (x, y))
-        y += 18
-        lx = x
-        for label, col in (("new", CHIP_UNSENT), ("sent", CHIP_INFLIGHT), ("at HQ", CHIP_DELIVERED), ("home", CHIP_ACKED)):
-            pygame.draw.circle(surface, col, (lx + 5, y + 7), 5)
-            pygame.draw.circle(surface, OUTLINE, (lx + 5, y + 7), 5, 1)
-            t = self.font_small.render(label, True, TEXT_DIM)
-            surface.blit(t, (lx + 13, y))
-            lx += 22 + t.get_width()
-        y += 20
-
-        self._packet_grid_y = y
-        chips = self._packet_chip_rects(rect)
-        for num, chip in chips:
-            st = s.packets[num]
-            col = (CHIP_ACKED if st.acked else CHIP_DELIVERED if st.delivered
-                   else CHIP_INFLIGHT if st.times_sent else CHIP_UNSENT)
-            flash = self.elapsed - self.ack_flash.get(num, -99.0)
-            if flash < 0.6:
-                k = 1.0 - flash / 0.6
-                chip = chip.inflate(int(10 * k), int(10 * k))
-                pygame.draw.rect(surface, (255, 255, 255), chip.inflate(4, 4), border_radius=8)
-            pygame.draw.rect(surface, col, chip, border_radius=6)
-            overdue = st.times_sent and not st.acked and s.tick - st.last_sent >= s.ack_timeout
-            if num in self.selected_packets:
-                pygame.draw.rect(surface, CHIP_SELECTED, chip.inflate(4, 4), width=3, border_radius=7)
-            elif overdue:
-                pygame.draw.rect(surface, CHIP_TIMEDOUT, chip.inflate(2, 2), width=2, border_radius=7)
-            else:
-                pygame.draw.rect(surface, OUTLINE, chip, width=2, border_radius=6)
-            t = self.font_badge.render(str(num), True, OUTLINE)
-            surface.blit(t, t.get_rect(center=chip.center))
-        if chips:
-            y = chips[-1][1].bottom + 6
-        hint = ("Send now sends only your picked pigeons." if picked
-                else "Lost one? Click its chip, then Send to resend it. Red ring = overdue.")
-        return self._draw_wrapped_text(surface, hint, self.font_small, TEXT_DIM, x, y, w) + 6
-
-    def _draw_selection_info(self, surface, x: int, y: int, w: int, mouse) -> int:
-        node = self.hovered_node or self.selected_node
-        edge = None if node else (self.hovered_edge or self.selected_edge)
-        if node is not None:
-            role = "You (source)" if node is self.level.source else (
-                "Headquarters" if self._is_hq(node) else "Relay")
-            surface.blit(self.font_heading.render(f"{node.name.upper()}  ·  {role}", True, TEXT_PRIMARY), (x, y))
-            y += 20
-            count, _ = self._apparent_load(node)
-            lines = [f"Handles {node.process_rate:g} pigeon{'s' if node.process_rate != 1 else ''} per tick",
-                     f"Holding {count} pigeon{'s' if count != 1 else ''}" + ("  (buffering...)" if count else "")]
-            if self.debug:
-                lines.append(f"Debug: {'CRASHED' if node.is_down else 'online'}")
-            for line in lines:
-                surface.blit(self.font_small.render(line, True, TEXT_MUTED), (x, y))
-                y += 17
-            if node is not self.level.source and not self._is_hq(node) and not self.over:
-                y += 4
-                y = self._draw_wrapped_text(
-                    surface, "Stuck buffering? Might be crashed. Reboot (R), then click them: a reboot pigeon "
-                             "flies to them, skipping every queue, and always works.",
-                    self.font_small, TEXT_DIM, x, y, w)
-        elif edge is not None:
-            surface.blit(self.font_heading.render(f"LINE  {edge.node_a.name} ↔ {edge.node_b.name}", True,
-                                                  TEXT_PRIMARY), (x, y))
-            y += 20
-            lines = [f"Carries {edge.capacity} pigeon{'s' if edge.capacity != 1 else ''} per tick (both ways)",
-                     f"Cat chance: {edge.fail_chance * 100:.0f}% per tick"]
-            for line in lines:
-                surface.blit(self.font_small.render(line, True, TEXT_MUTED), (x, y))
-                y += 17
-            if edge.has_cat:
-                y = self._draw_wrapped_text(
-                    surface, f"A cat is hunting here for {edge.cat_ticks} more tick{'s' if edge.cat_ticks != 1 else ''}. "
-                             "It snatches a pigeon every tick!", self.font_small, EDGE_CAT_GLOW, x, y, w)
-        return y
 
     # ---- overlays
 
@@ -3125,80 +2965,41 @@ class NetworkGameUI:
                    ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))]
             pygame.draw.polygon(surface, c["colour"], pts)
 
-    def _draw_help(self, surface: pygame.Surface, size: tuple[int, int]) -> None:
-        w, h = size
-        shade = pygame.Surface(size, pygame.SRCALPHA)
-        shade.fill((10, 16, 26, 190))
-        surface.blit(shade, (0, 0))
-        card = pygame.Rect(w // 2 - 400, h // 2 - 322, 800, 644)
-        draw_cartoon_panel(surface, card, bg=PANEL_BG, radius=18, shadow_offset=6)
-        pygame.draw.rect(surface, ACCENT_CYAN, card.inflate(-8, -8), width=3, border_radius=15)
-        t = self.font_huge.render("Pigeon Airwave Network", True, TEXT_PRIMARY)
-        surface.blit(t, t.get_rect(centerx=w // 2, top=card.y + 22))
-        sub = self.font_heading.render(
-            "A tsunami wrecked the internet. Keep the messages flying by pigeon.", True, ACCENT_CYAN)
-        surface.blit(sub, sub.get_rect(centerx=w // 2, top=card.y + 84))
-
-        steps = [
-            (ACCENT_CYAN, "Draw routes",
-             "Click HQ for the quickest route, or click people first to go via them. Click HQ twice "
-             "to bring acks back the same way."),
-            (ACCENT_GREEN, "Send & step",
-             "Set pigeons per route with +/-, press Space to send, Enter (or Step) to move time on a tick."),
-            (ACCENT_AMBER, "Every pigeon needs an ACK",
-             "A pigeon only counts once its ack makes it home. Lost one? Click its chip and send it again."),
-            (EDGE_CAT_GLOW, "Dodge the cats",
-             "Cats sit on lines and snatch a pigeon a tick. Drag a route's line onto someone to bend "
-             "it round them, or Split a route to spread your pigeons."),
-            (ACCENT_AMBER, "Halt instead of detouring",
-             "A cat leaving soon? Press H, then click the person before it: they hold their pigeons "
-             "for one step instead of sending them into the cat."),
-            (ACCENT_RED, "People crash... silently",
-             "Crashed people look stuck buffering. Press R, then click someone: a reboot pigeon flies to them, skips queues and always works. They keep their pigeons."),
-            (ACCENT_BLUE, "Beat par",
-             "Get every ack home in as few ticks as you can for 3 stars."),
-        ]
-        y = card.y + 126
-        for i, (col, head, body) in enumerate(steps):
-            cx = card.x + 56
-            pygame.draw.circle(surface, OUTLINE, (cx, y + 18), 19)
-            pygame.draw.circle(surface, col, (cx, y + 18), 16)
-            n = self.font_title.render(str(i + 1), True, OUTLINE)
-            surface.blit(n, n.get_rect(center=(cx, y + 18)))
-            surface.blit(self.font_title.render(head, True, TEXT_PRIMARY), (card.x + 92, y))
-            self._draw_wrapped_text(surface, body, self.font_body, TEXT_MUTED, card.x + 92, y + 26, card.w - 130)
-            y += 66
-        k = self.font_body.render(
-            "Space send  ·  Enter step  ·  H halt  ·  R reboot  ·  Backspace undo  ·  Right-click cancel  ·  M mute  ·  ? help",
-            True, TEXT_DIM)
-        surface.blit(k, k.get_rect(centerx=w // 2, bottom=card.bottom - 40))
-        go = self.font_title.render("Click anywhere to play", True, ACCENT_AMBER)
-        go.set_alpha(int(170 + 85 * math.sin(self.elapsed * 4)))
-        surface.blit(go, go.get_rect(centerx=w // 2, bottom=card.bottom - 12))
-
     # ---- tutorial
 
-    def _draw_tutorial(self, surface: pygame.Surface, vp: pygame.Rect, inspector: pygame.Rect, btns: dict) -> None:
+    def _draw_tutorial(self, surface: pygame.Surface, vp: pygame.Rect, btns: dict) -> None:
         """Lesson card at the bottom of the map, plus a pulsing ring and arrow on whatever
         the lesson wants you to use."""
         tut = self.tutorial
         self._tut_next_rect = self._tut_skip_rect = None
-        if self.show_help:
-            return
         for target in tut.highlights():
-            self._draw_tut_highlight(surface, vp, inspector, btns, target)
+            self._draw_tut_highlight(surface, vp, btns, target)
 
-        w = min(700, vp.w - 40)
+        w = min(820, vp.w - 40)
         pad = 18
         text_w = w - pad * 2
         body = pygame.Surface((text_w, 400), pygame.SRCALPHA)
-        body_h = self._draw_wrapped_text(body, tut.text, self.font_body, TEXT_PRIMARY, 0, 0, text_w)
+        body_h = self._draw_wrapped_text(body, tut.text, self.font_tut_body, TEXT_PRIMARY, 0, 0, text_w)
         needs_next = tut.lesson.needs_next and not tut.finished
-        h = pad + 18 + 30 + body_h + (52 if needs_next else 10) + pad // 2
+        h = pad + 18 + 36 + body_h + (52 if needs_next else 10) + pad // 2
         card = pygame.Rect(0, 0, w, h)
         card.midbottom = (vp.centerx, vp.bottom - 14)
+        since_nudge = self.elapsed - tut.nudged_at
+        if since_nudge < 0.45:  # tried something the lesson doesn't want: shake
+            card.x += int(math.sin(since_nudge * 55) * 9 * (1 - since_nudge / 0.45))
         draw_cartoon_panel(surface, card, bg=PANEL_BG, radius=14, shadow_offset=5)
-        pygame.draw.rect(surface, ACCENT_AMBER, card, width=3, border_radius=14)
+        pygame.draw.rect(surface, ACCENT_RED if since_nudge < 0.6 else ACCENT_AMBER, card, width=3, border_radius=14)
+        if since_nudge < 3.0 and tut.nudge_text:  # what to do instead, pinned above the card
+            note = self.font_tut_body.render("Not yet!  " + tut.nudge_text, True, (255, 255, 255))
+            pill = note.get_rect(midbottom=(card.centerx, card.y - 10)).inflate(24, 12)
+            pill.clamp_ip(vp.inflate(-8, -8))
+            pill_s = pygame.Surface(pill.size, pygame.SRCALPHA)
+            pygame.draw.rect(pill_s, OUTLINE, pill_s.get_rect(), border_radius=10)
+            pygame.draw.rect(pill_s, ACCENT_RED, pill_s.get_rect().inflate(-4, -4), border_radius=9)
+            pill_s.blit(note, note.get_rect(center=(pill.w // 2, pill.h // 2)))
+            if since_nudge > 2.4:
+                pill_s.set_alpha(int(255 * (3.0 - since_nudge) / 0.6))
+            surface.blit(pill_s, pill)
 
         n, total = tut.number
         x, y = card.x + pad, card.y + pad
@@ -3208,14 +3009,14 @@ class NetworkGameUI:
             col = ACCENT_GREEN if i < n - 1 else (ACCENT_AMBER if i == n - 1 else PANEL_BORDER)
             pygame.draw.circle(surface, col, (dots_x + i * 14 + 5, y + 7), 5)
         y += 18
-        surface.blit(self.font_title.render(tut.title, True, TEXT_PRIMARY), (x, y))
+        surface.blit(self.font_tut_title.render(tut.title, True, TEXT_PRIMARY), (x, y))
         if self.elapsed - tut.completed_at < 1.2 and n > 1:  # the lesson before was just done
             nice = self.font_heading.render("✓ Nice!", True, OUTLINE)
-            pill = nice.get_rect(midright=(card.right - pad, y + 13)).inflate(14, 6)
+            pill = nice.get_rect(midright=(card.right - pad, y + 16)).inflate(14, 6)
             pygame.draw.rect(surface, ACCENT_GREEN, pill, border_radius=9)
             pygame.draw.rect(surface, OUTLINE, pill, width=2, border_radius=9)
             surface.blit(nice, nice.get_rect(center=pill.center))
-        y += 30
+        y += 36
         surface.blit(body, (x, y))
         y += body_h
 
@@ -3232,7 +3033,7 @@ class NetworkGameUI:
             btn.draw(surface, self.font_body, btn.rect.collidepoint(mouse))
             self._tut_next_rect = btn.rect
 
-    def _draw_tut_highlight(self, surface, vp: pygame.Rect, inspector: pygame.Rect, btns: dict, target) -> None:
+    def _draw_tut_highlight(self, surface, vp: pygame.Rect, btns: dict, target) -> None:
         pulse = 0.5 + 0.5 * math.sin(self.elapsed * 6)
         kind = target[0]
         if kind == "button":
@@ -3243,14 +3044,6 @@ class NetworkGameUI:
             pygame.draw.rect(surface, ACCENT_AMBER, ring, width=4, border_radius=14)
             tip = (btn.rect.centerx, btn.rect.bottom + 10)
             self._draw_tut_arrow(surface, tip, up=True)
-            return
-        if kind == "chips":
-            rects = [r for _, r in self._packet_chip_rects(inspector)]
-            if not rects:
-                return
-            area = rects[0].unionall(rects[1:]).inflate(12 + 6 * pulse, 12 + 6 * pulse)
-            pygame.draw.rect(surface, ACCENT_AMBER, area, width=4, border_radius=10)
-            self._draw_tut_arrow(surface, (area.left - 8, area.centery), left=True)
             return
         if kind == "node":
             cx, cy = self.node_pos(target[1], vp)

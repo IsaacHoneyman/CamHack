@@ -94,48 +94,125 @@ class Sfx:
         n = max(len(p) for p in parts)
         return [sum(p[i] for p in parts if i < len(p)) for i in range(n)]
 
+    def _gap(self, seconds: float) -> list[float]:
+        return [0.0] * int(self.rate * seconds)
+
+    @staticmethod
+    def _norm(samples: list[float]) -> list[float]:
+        """Scale to a peak of 1, so `volume` alone sets how loud each sound is."""
+        peak = max((abs(s) for s in samples), default=0.0) or 1.0
+        return [s / peak for s in samples]
+
+    def _tone(self, dur: float, f0: float, f1: float | None = None,
+              partials=((1.0, 1.0, 1.0),), tau: float = 0.1, attack: float = 0.004) -> list[float]:
+        """A plucked / struck tone: partials (frequency ratio, level, decay scale) under an
+        exponential decay `tau` seconds, pitch gliding smoothly from f0 to f1."""
+        f1 = f0 if f1 is None else f1
+        n = int(self.rate * dur)
+        a = max(1, int(self.rate * attack))
+        phases = [0.0] * len(partials)
+        out = []
+        for i in range(n):
+            t = i / self.rate
+            f = f0 * (f1 / f0) ** (i / n)
+            env = min(1.0, i / a) * (1.0 - i / n) ** 0.5  # fade to exactly 0, no click
+            s = 0.0
+            for k, (ratio, level, dscale) in enumerate(partials):
+                phases[k] += 2 * math.pi * f * ratio / self.rate
+                s += level * math.sin(phases[k]) * math.exp(-t / (tau * dscale))
+            out.append(s * env)
+        return out
+
+    def _noise(self, dur: float, smooth: float, tau: float, rnd: random.Random) -> list[float]:
+        """Low-passed noise burst (`smooth` 0..1: higher = duller) with an exponential decay."""
+        n = int(self.rate * dur)
+        out, last = [], 0.0
+        for i in range(n):
+            last = last * smooth + rnd.uniform(-1, 1) * (1 - smooth)
+            out.append(last * math.exp(-i / self.rate / tau) * min(1.0, i / 40) * (1 - i / n))
+        return out
+
+    def _marimba(self, freq: float, dur: float = 0.35) -> list[float]:
+        return self._tone(dur, freq, partials=((1, 1.0, 1.0), (4.0, 0.35, 0.2), (10.0, 0.08, 0.08)), tau=0.13)
+
+    def _meow(self) -> list[float]:
+        """A cartoon meow: a rising-then-falling voice through moving 'ee-ah-oo' formants."""
+        dur = 0.55
+        n = int(self.rate * dur)
+        out, phase = [], 0.0
+        weights = [0.0] * 14
+        for i in range(n):
+            u = i / n
+            pitch = 520 + 240 * math.sin(min(1.0, u / 0.35) * math.pi / 2) if u < 0.35 else \
+                760 - 330 * ((u - 0.35) / 0.65) ** 1.3
+            if u > 0.3:
+                pitch += math.sin(i / self.rate * 2 * math.pi * 5.5) * 9
+            phase += 2 * math.pi * pitch / self.rate
+            if i % 64 == 0:  # formants glide: "ee" -> "ah" -> "oo"
+                f1 = 400 + 500 * math.sin(min(1.0, u / 0.5) * math.pi / 2) - (max(0.0, u - 0.5) * 700)
+                f2 = 2200 - 1300 * u
+                for k in range(14):
+                    h = (k + 1) * pitch
+                    weights[k] = (math.exp(-((h - f1) / 260) ** 2) + 0.55 * math.exp(-((h - f2) / 380) ** 2)
+                                  + 0.12 / (k + 1))
+            s = sum(w * math.sin((k + 1) * phase) for k, w in enumerate(weights))
+            env = min(1.0, u / 0.08) * (1.0 if u < 0.6 else ((1 - u) / 0.4) ** 1.5)
+            out.append(s * env)
+        return out
+
     def _build(self) -> None:
         rnd = random.Random(7)
+
+        # UI click: a soft tick. Step: a woodblock "tok" (heard every tick, so gentle)
+        self.sounds["click"] = self._make(self._norm(
+            self._tone(0.045, 1500, 950, partials=((1, 1.0, 1.0), (2, 0.15, 0.5)), tau=0.012)), 0.16)
+        self.sounds["step"] = self._make(self._norm(
+            self._tone(0.12, 540, 520, partials=((1, 1.0, 1.0), (2.72, 0.4, 0.35), (5.1, 0.12, 0.2)),
+                       tau=0.035)), 0.17)
+
+        # Pigeons taking off: three wing flaps and a little whistle
+        flaps: list[float] = []
+        for k in range(3):
+            flaps += self._noise(0.05, 0.6, 0.016, rnd) + self._gap(0.012)
+        whistle = self._gap(0.05) + [x * 0.35 for x in self._tone(0.18, 900, 1350, tau=0.07, attack=0.02)]
+        self.sounds["send"] = self._make(self._norm(self._mix(flaps, whistle)), 0.32)
+
+        # Route saved: marimba up-step. Delivered at HQ: one bright plink. Deleted: down-step
+        self.sounds["save"] = self._make(self._norm(self._mix(
+            self._marimba(784, 0.3), self._gap(0.09) + self._marimba(1047))), 0.26)
+        self.sounds["deliver"] = self._make(self._norm(self._marimba(1319, 0.3)), 0.16)
+        self.sounds["delete"] = self._make(self._norm(self._mix(
+            self._marimba(660, 0.3), self._gap(0.09) + self._marimba(440))), 0.26)
+
+        # Ack home: kept - bright two-note chime
         r = self.rate
-
-        # UI blip and the gentle per-tick tick
-        self.sounds["click"] = self._make(self._sweep(0.03, 900, 700, attack=0.05, release=0.6), 0.25)
-        self.sounds["step"] = self._make(self._sweep(0.035, 1500, 1300, attack=0.05, release=0.7), 0.12)
-
-        # Pigeons taking off: two quick rising chirps
-        self.sounds["send"] = self._make(
-            self._sweep(0.07, 650, 1000) + [0.0] * int(r * 0.02) + self._sweep(0.08, 800, 1250), 0.3)
-
-        # Route saved: little up-step
-        self.sounds["save"] = self._make(self._notes([660, 990], 0.07), 0.3)
-
-        # Delivery at HQ and ack home: soft blip / bright two-note chime
-        self.sounds["deliver"] = self._make(self._sweep(0.09, 784, 784, release=0.7), 0.18)
         chime_a = self._sweep(0.45, 1047, 1047, attack=0.005, release=0.9)
         chime_b = [0.0] * int(r * 0.07) + self._sweep(0.4, 1319, 1319, attack=0.005, release=0.9)
         self.sounds["ack"] = self._make([s * 0.5 for s in self._mix(chime_a, chime_b)], 0.35)
 
-        # A cat turns up: meow (rise then fall with vibrato)
-        meow = self._sweep(0.14, 560, 900, "nasal", attack=0.2, release=0.0, vibrato=12) + \
-            self._sweep(0.26, 900, 480, "nasal", attack=0.0, release=0.5, vibrato=18)
-        self.sounds["meow"] = self._make(meow, 0.35)
+        # A cat turns up
+        self.sounds["meow"] = self._make(self._norm(self._meow()), 0.3)
 
-        # Chomp: crunchy noise burst + low thud
-        n = int(r * 0.16)
-        noise, last = [], 0.0
-        for i in range(n):
-            last = last * 0.55 + rnd.uniform(-1, 1) * 0.45  # crude low-pass
-            noise.append(last * 2.2 * _env(i, n, 0.01, 0.8))
-        self.sounds["chomp"] = self._make(self._mix(noise, self._sweep(0.16, 180, 60, release=0.8)), 0.45)
+        # Chomp: two quick crunchy bites, each with a soft low thump
+        def bite(pitch: float) -> list[float]:
+            crunch = self._noise(0.07, 0.45, 0.022, rnd)
+            thump = self._tone(0.09, pitch, pitch * 0.5, tau=0.035)
+            return self._mix(crunch, [x * 0.8 for x in thump])
+        self.sounds["chomp"] = self._make(self._norm(bite(150) + self._gap(0.04) + bite(120)), 0.42)
 
-        # Reboot: power-down sweep; back online: arpeggio; failed: sad buzz
-        self.sounds["reboot"] = self._make(self._sweep(0.28, 520, 110, "square", release=0.4), 0.22)
+        # Reboot pigeon sent: a soft rising power-up and a sparkle. Back online: kept arpeggio
+        rise = self._tone(0.26, 220, 880, partials=((1, 1.0, 1.0), (3, 0.11, 1.0), (5, 0.04, 1.0)),
+                          tau=0.5, attack=0.06)
+        sparkle = self._gap(0.22) + [x * 0.5 for x in self._marimba(1760, 0.2)]
+        self.sounds["reboot"] = self._make(self._norm(self._mix(rise, sparkle)), 0.2)
         self.sounds["online"] = self._make(self._notes([523, 659, 784, 1047], 0.06, tail=0.12), 0.3)
-        buzz = self._sweep(0.32, 110, 98, "square", release=0.3)
-        buzz = [s * (0.6 + 0.4 * math.sin(i / r * 2 * math.pi * 14)) for i, s in enumerate(buzz)]
-        self.sounds["fail"] = self._make(buzz, 0.25)
 
-        # Win fanfare
+        # Can't do that: a gentle descending "bonk-bonk"
+        def bonk(f: float) -> list[float]:
+            return self._tone(0.13, f, f * 0.97, partials=((1, 1.0, 1.0), (2, 0.3, 0.5), (3, 0.1, 0.3)), tau=0.06)
+        self.sounds["fail"] = self._make(self._norm(bonk(330) + self._gap(0.02) + bonk(247)), 0.22)
+
+        # Win fanfare: kept
         fan = self._notes([523, 659, 784], 0.11) + self._mix(
             self._sweep(0.6, 1047, 1047, release=0.7),
             self._sweep(0.6, 784, 784, release=0.7),

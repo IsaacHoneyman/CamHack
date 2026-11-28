@@ -1,1 +1,1 @@
-"""Core data structures for the Pigeon Airwave Network game."""
+"""Core data structures for the Pigeon Loss game."""
