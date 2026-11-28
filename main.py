@@ -3,7 +3,7 @@ from __future__ import annotations
 import pygame
 
 from game.ui import NetworkGameUI
-from levels import level_one
+from levels import LEVELS
 
 FPS = 60
 
@@ -15,7 +15,7 @@ def run_game(max_frames: int | None = None) -> None:
     screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)  # fullscreen at native resolution
     clock = pygame.time.Clock()
 
-    ui = NetworkGameUI(level_one)
+    ui = NetworkGameUI(LEVELS)
 
     running = True
     frame = 0

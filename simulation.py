@@ -10,15 +10,18 @@ Flow of a game:
      Any un-acked packet can be sent again at any time; duplicate copies in
      flight are fine. Acked packets can't be resent.
   3. Each `step()`:
-       a. every edge rolls whether it fails this tick (back up next tick),
-       b. reboots requested last tick are attempted (they only sometimes work,
+       a. reboots requested last tick are attempted (they only sometimes work,
           see `reboot_chances`); healthy people may crash (they stay down
           until the player calls `reboot(node)` and it succeeds),
-       c. packets on edges arrive - or are lost if the edge failed this tick
-          or the person they reach is down,
-       d. every person works on their current batch,
-       e. every person pushes finished packets onto edges, up to each edge's
-          per-tick capacity; the rest wait.
+       b. packets on edges arrive. A cat sitting on a link snatches up to
+          `cat_appetite` of the pigeons crossing it; pigeons reaching a person
+          who is down are lost too,
+       c. every person works on their current batch,
+       d. every person pushes finished packets onto edges, up to each edge's
+          per-tick capacity; the rest wait,
+       e. cats turn up on some cat-free links (each link's `fail_chance`) and
+          stay for `cat_stay` ticks. They appear at the END of the tick, so the
+          player sees them before they start hunting.
   4. When a data packet reaches the destination, an ack for that packet
      number is sent along its ack route, using exactly the same rules.
   5. The level is complete when every packet has been acked.
@@ -61,7 +64,9 @@ class Simulation:
     def __init__(self, graph: Graph, source: Node, dest: Node, num_packets: int, *,
                  crash_chance: float = 0.0,
                  reboot_chances: tuple[float, ...] = (0.5, 0.75, 0.9, 1.0),
-                 ack_timeout: int = 30):
+                 ack_timeout: int = 30,
+                 cat_stay: tuple[int, int] = (2, 3),
+                 cat_appetite: int = 1):
         self.graph = graph
         self.source = source
         self.dest = dest
@@ -73,6 +78,8 @@ class Simulation:
         # Display hint only: an unacked packet older than this counts as
         # "overdue" in `timed_out`. Nothing is resent automatically.
         self.ack_timeout = ack_timeout
+        self.cat_stay = cat_stay          # min/max ticks a cat hunts on a link
+        self.cat_appetite = cat_appetite  # pigeons a cat can snatch per tick
 
         self.tick = 0
         self.packets: dict[int, PacketStatus] = {
@@ -84,9 +91,14 @@ class Simulation:
         self.lost = 0     # stats/debug only; the player isn't told
         self.crashes = 0  # stats/debug only
         self.reboot_attempts = 0  # stats/debug only
-        # Copies lost to a failed link on the latest step, for the UI's cat animation:
-        # (edge, packet, node it was heading to, was it an ack)
-        self.edge_losses: list[tuple[Edge, Packet, Node, bool]] = []
+        # What happened on the latest step, for the UI to animate:
+        # (edge, packet, node it was heading to, was it an ack, its index on the edge)
+        self.edge_losses: list[tuple[Edge, Packet, Node, bool, int]] = []
+        self.new_cats: list[Edge] = []     # cats that turned up at the end of the step
+        self.cats_left: list[Edge] = []    # cats that finished hunting this step
+        self.reboot_results: list[tuple[Node, bool]] = []  # (person, came back up?)
+        self.new_acks: list[int] = []      # packet numbers acked for the first time
+        self.new_deliveries: list[int] = []  # data copies that reached the destination
 
     # ---- queries ----
 
@@ -167,6 +179,31 @@ class Simulation:
             self.source.receive(packet)
         return len(numbers)
 
+    def reroute(self, old: list[Node], new: list[Node], *, is_ack: bool) -> int:
+        """Move pigeons following path `old` onto path `new` (e.g. a detour around a cat).
+
+        Only copies that haven't yet gone past the point where the two paths split
+        are moved; anything already beyond it carries on along `old`. With
+        `is_ack=True` this moves acks, and also changes the way home for data copies
+        whose ack hasn't been created yet. Returns how many copies in flight changed path.
+        """
+        split = 0  # index of the last node the two paths share from the start
+        while split + 1 < min(len(old), len(new)) and old[split + 1] is new[split + 1]:
+            split += 1
+        on_edges = {p for edge in self.graph.edges for p, _ in edge.in_transit}
+        moved = 0
+        for packet, trip in self.trips.items():
+            if is_ack and not trip.is_ack and trip.ack_route == old:
+                trip.ack_route = list(new)  # its ack will come home the new way (not counted)
+            if trip.is_ack != is_ack or trip.route != old:
+                continue
+            # At a person at/before the split, or flying a link before it: can switch.
+            at_person = packet not in on_edges
+            if trip.hop < split or (trip.hop == split and at_person):
+                trip.route = list(new)
+                moved += 1
+        return moved
+
     def reboot(self, node: Node) -> bool:
         """Request a reboot, attempted on the next tick. Each attempt during an
         outage is more likely to work (`reboot_chances`); if it fails the person
@@ -191,19 +228,25 @@ class Simulation:
             return
         self.tick += 1
         self.edge_losses = []
+        self.new_cats = []
+        self.cats_left = []
+        self.reboot_results = []
+        self.new_acks = []
+        self.new_deliveries = []
 
-        # a. edge failures for this tick
-        for edge in self.graph.edges:
-            edge.roll_failure()
-
-        # b. reboots and crashes
+        # a. reboots and crashes
         self._update_nodes()
 
-        # c. arrivals
+        # b. arrivals (cats snatch some)
         for edge in self.graph.edges:
-            for packet, node in edge.deliver():
-                if edge.failed:
-                    self.edge_losses.append((edge, packet, node, self.is_ack(packet)))
+            arrived = edge.deliver()
+            eaten: set[int] = set()
+            if edge.has_cat and arrived:
+                k = min(self.cat_appetite, len(arrived))
+                eaten = set(random.sample(range(len(arrived)), k))
+            for i, (packet, node) in enumerate(arrived):
+                if i in eaten:
+                    self.edge_losses.append((edge, packet, node, self.is_ack(packet), i))
                     self._lose(packet)
                     continue
                 if node.is_down:
@@ -212,17 +255,26 @@ class Simulation:
                     continue
                 self.trips[packet].hop += 1
                 node.receive(packet)
+            if edge.has_cat:
+                edge.cat_ticks -= 1
+                if not edge.has_cat:
+                    self.cats_left.append(edge)
 
-        # d. processing
+        # c. processing
         for node in self.graph.nodes.values():
             if not node.is_down:
                 for packet in node.process():
                     self._finished_processing(node, packet)
 
-        # e. sending
+        # d. sending
         for node in self.graph.nodes.values():
             if not node.is_down:
                 self._send_outbox(node)
+
+        # e. new cats turn up (visible now, hunting from next tick)
+        for edge in self.graph.edges:
+            if edge.maybe_spawn_cat(self.cat_stay):
+                self.new_cats.append(edge)
 
     def _finished_processing(self, node: Node, packet: Packet) -> None:
         trip = self.trips[packet]
@@ -236,12 +288,14 @@ class Simulation:
         if not trip.is_ack:
             status.delivered = True
             self.delivered.add(packet.number)
+            self.new_deliveries.append(packet.number)
             ack = Packet(packet.number)
             self.trips[ack] = Trip(trip.ack_route, 0, True, [])
             node.outbox.append(ack)
         elif not status.acked:
             status.acked = True
             self.acked.add(packet.number)
+            self.new_acks.append(packet.number)
 
     def _send_outbox(self, node: Node) -> None:
         waiting = []
@@ -264,8 +318,10 @@ class Simulation:
                 chance = self.reboot_chance(node)
                 node.reboot_attempts += 1
                 self.reboot_attempts += 1
-                if random.random() < chance:
+                ok = random.random() < chance
+                if ok:
                     node.recover()
+                self.reboot_results.append((node, ok))
                 continue  # a node that just rebooted doesn't also crash this tick
             if node is self.source or node is self.dest or node.is_down:
                 continue

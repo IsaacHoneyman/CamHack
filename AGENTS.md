@@ -31,8 +31,11 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Turn-based, not real time.** Everything is measured in ticks. `Simulation.step()` advances
   the world by exactly one tick. No timer.
 - **Edges** are two-way. `capacity` = packets per tick, shared by both directions. A packet sent
-  on tick t arrives on tick t+1. Each tick an edge has `fail_chance` of being down **for that
-  tick only**: everything arriving over it that tick is lost. It works again next tick.
+  on tick t arrives on tick t+1.
+- **Cats (link failure):** at the END of each tick, every cat-free line has `fail_chance` of a cat
+  turning up. The cat sits on the line for `cat_stay` ticks (2-3) and, each tick, snatches up to
+  `cat_appetite` (1) of the pigeons arriving over it, then leaves. Cats are **visible**, and
+  appear before they start hunting, so the player can route around them.
 - **People (nodes)** have a `process_rate` in packets per tick (can be decimal, e.g. 0.5).
   A person takes their whole inbox as one batch and passes **nothing** on until the entire batch
   is processed. Packets arriving mid-batch wait for the next batch.
@@ -61,32 +64,36 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 
 ## UI (decided)
 
-- **Fullscreen-only** application. It doesn't need to support windowed/resizable layouts.
-- Visual style is the dark "coastal radar / airwave" look in `game/ui.py`.
-- Routes: click people from source to destination; reaching the destination **saves** the route
-  (own colour on the map, the panel and its pigeons) and starts a fresh one. Each saved route
-  has its own pigeon count (+/- or mouse wheel in the panel, x to delete).
-- **Ack paths:** the A button on a route row starts drawing that route's ack path (HQ back to
-  You, shown dashed). A filled A = custom ack path; press it again to go back to "reversed".
-- **Pigeon chips** in the panel show every packet (new / sent / delivered / acked, red ring =
-  overdue). Click chips to pick them; Space then sends the picked ones ("Send Picked").
-  With nothing picked, **Send All** (Space) sends every route its count of unacked pigeons,
-  never-sent first, then the oldest sends (i.e. it resends).
-- **Reboot:** click a person, then the Reboot button in the panel (or hover + B). The person
-  shows a REBOOTING tag until the next tick. Whether they were crashed stays hidden.
-- **Link failure:** no cats are shown until a link actually fails. Then a cat leaps out of the
-  sea onto that link, catches the pigeons lost there ("CHOMP!" + feathers), sits on the link for
-  `CAT_STAY_TICKS` (3) ticks, then hops back into the sea. Link failures are visible; intended.
-- **Background:** open sea (gradient + drifting swell marks) between two beaches: You's coast on
-  the left, HQ's on the right.
-- **Route drawing:** clicking a neighbour of the route's last person always extends the route;
-  it only branches off an earlier person if the last one isn't adjacent.
+- **Fullscreen-only** application. Cartoon coastal look (Gemini's sprites/palette in `game/ui.py`):
+  open sea between two beaches, You's coast on the left, HQ's on the right.
+- **Three levels** (`LEVELS` in `levels.py`), each with a par tick count: finish under par for 3
+  stars, under 1.5x par for 2. Win screen has stars, confetti, Replay and Next Level.
+- A **how-to-play card** shows on launch (H or ? reopens it). Each level opens with a title banner.
+- **Routes are round trips.** Click people from You out to HQ, then keep clicking back to You for
+  the acks' way home. Click HQ a second time (or the "Same way back" button) to reuse the out path.
+  Each finished round trip becomes a route with its own colour, lane on the map (way back dashed
+  if different) and pigeon count (+/- or mouse wheel, x to delete). Clicking a route's "←" line
+  redraws its way back. Clicking a neighbour of the path's last person always extends it.
+- **Rerouting part of a route:** drag any route's line onto a person and the route bends through
+  them, rejoining the old path as soon as it can (dropping it on a later stop = shortcut). Click a
+  cat to detour every route using its line (backs up and branches earlier if it has to). Route
+  rows show a red "⚠ CAT · detour" chip when a cat sits on them. Pigeons already on their way
+  that haven't passed the changed bit switch to the new path (`Simulation.reroute`).
+- **Send** (Space) sends each route its count of unacked pigeons (never-sent first, then oldest,
+  i.e. it resends). **Pigeon chips** in the panel show each packet (new / sent / at HQ / home, red
+  ring = overdue); click chips to pick specific ones and Send sends only those.
+- **Cats:** a cat leaps out of the sea onto a line when it arrives (meow + "!"), sits there with
+  paw dots counting its ticks left while the line glows red, pounces on pigeons ("CHOMP!",
+  feathers, screen shake) and hops back into the sea when done.
 - **Crashed people look like they're buffering:** same spinner bubble and pigeon count as a busy
-  person (pigeons that fly into them pile onto the count), so the player can't tell crashed from
-  slow. The only hint is that a crashed person's progress bar never moves. Rebooting is the gamble.
-- Controls: Enter/Right = step, P = auto-play, Backspace = undo last node,
-  right-click = cancel drawing, R = restart, D = debug (shows crashed people + failed links),
-  Esc = quit.
+  person (pigeons that fly into them pile onto the count); only their progress bar never moves.
+- **Reboot:** right-click a person (or the Reboot button in the panel when they're selected). They
+  shiver with a REBOOTING tag; next tick shows BACK ONLINE! or REBOOT FAILED. Whether they were
+  crashed before stays hidden.
+- **Sound** is synthesized in `game/sfx.py` (no files); M or the Sound button mutes.
+- Controls: drag a route line = reroute · click a cat = detour · Space send · Enter/Right step · P auto-play · Backspace undo · right-click reboot
+  (on a person) / cancel drawing (on water) · H help · M mute · R restart · N next level (after a
+  win) · 1/2/3 jump to a level · D debug (shows crashed people) · Esc quit.
 
 ## Code layout
 
@@ -94,16 +101,18 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 | --- | --- |
 | `packet.py` | `Packet` - just a number |
 | `node.py` | `Node` - a person: process rate, inbox / processing batch / outbox, adjacency list |
-| `edge.py` | `Edge` - two-way link: capacity per tick, fail chance, packets in transit |
+| `edge.py` | `Edge` - two-way link: capacity per tick, cat chance + current cat, packets in transit |
 | `graph.py` | `Graph` - nodes by name + edges |
 | `simulation.py` | `Simulation` - all game rules; `send()`, `step()`, `won` |
-| `levels.py` | Level definitions (`level_one()`); node positions are in pixels, UI rescales them |
-| `game/ui.py` | `NetworkGameUI` - all drawing and input |
+| `levels.py` | `LEVELS` (3 levels with par ticks); node positions are in pixels, UI rescales them |
+| `game/ui.py` | `NetworkGameUI` - all drawing, input and animation |
+| `game/sprites.py` | Cartoon people, pigeons and cat sprites |
+| `game/sfx.py` | Synthesized sound effects |
 | `main.py` | Starts pygame fullscreen and runs the loop |
 | `game/models.py`, `game/level.py` | Old prototype models from the first UI version; unused |
 
 ## Ideas not yet built
 
 - Packet ordering as a scoring factor (deliver in order vs just deliver all).
-- Reboot requests / dice roll for recovering crashed people.
 - More levels; possibly an "endless" mode.
+- Saving best stars per level between runs.

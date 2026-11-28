@@ -14,8 +14,10 @@ class Edge:
     `capacity` is how many packets the edge can carry per tick, shared by
     both directions. A packet sent on tick t arrives on tick t + 1.
 
-    Each tick the edge has `fail_chance` of failing *for that tick only*:
-    every packet arriving over it that tick is lost. It works again next tick.
+    Cats: at the end of each tick, a link without a cat has `fail_chance` of
+    a cat turning up. The cat sits on the link for a few ticks (`cat_ticks`),
+    snatching pigeons that cross it, then leaves. Cats are visible to the
+    player, so they can route around them.
     """
 
     def __init__(self, node_a: Node, node_b: Node, capacity: int, fail_chance: float):
@@ -29,9 +31,18 @@ class Edge:
         self.node_a = node_a
         self.node_b = node_b
         self.capacity = capacity
-        self.fail_chance = fail_chance
-        self.failed = False  # True if the edge is down for the current tick
+        self.fail_chance = fail_chance  # chance per tick that a cat turns up
+        self.cat_ticks = 0              # ticks the current cat will keep hunting (0 = no cat)
         self.in_transit: list[tuple[Packet, Node]] = []  # (packet, node it's heading to)
+
+    @property
+    def has_cat(self) -> bool:
+        return self.cat_ticks > 0
+
+    @property
+    def failed(self) -> bool:
+        """Older name for 'a cat is on this link'."""
+        return self.has_cat
 
     @property
     def current_packets(self) -> list[Packet]:
@@ -59,11 +70,13 @@ class Edge:
         arrived, self.in_transit = self.in_transit, []
         return arrived
 
-    def roll_failure(self) -> bool:
-        """Decide whether the edge is down for this tick."""
-        self.failed = random.random() < self.fail_chance
-        return self.failed
+    def maybe_spawn_cat(self, stay: tuple[int, int]) -> bool:
+        """Roll for a cat turning up on this (cat-free) link. Returns True if one did."""
+        if self.has_cat or random.random() >= self.fail_chance:
+            return False
+        self.cat_ticks = random.randint(*stay)
+        return True
 
     def __repr__(self) -> str:
         return (f"Edge({self.node_a.name} <-> {self.node_b.name}, "
-                f"{len(self.in_transit)}/{self.capacity} per tick, fail={self.fail_chance})")
+                f"{len(self.in_transit)}/{self.capacity} per tick, cat={self.fail_chance})")
