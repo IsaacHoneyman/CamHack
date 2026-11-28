@@ -38,7 +38,10 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Cats (link failure):** at the END of each tick, every cat-free line has `fail_chance` of a cat
   turning up. The cat sits on the line for `cat_stay` ticks (2-3) and, each tick, snatches up to
   `cat_appetite` (1) of the pigeons arriving over it, then leaves. Cats are **visible**, and
-  appear before they start hunting, so the player can route around them. A cat never turns up
+  appear before they start hunting, so the player can route around them. A cat only catches
+  pigeons that set off along its line **after** it appeared (`Edge.cat_fresh`: the ones already
+  flying when it lands get through), so no loss is unpreventable. Default stay is 3-4 ticks (the
+  first only lets those in-flight pigeons by). A cat never turns up
   where it would leave **no cat-free path** from source to destination, so there is always a way
   through.
 - **People (nodes)** have a `process_rate` in packets per tick (can be decimal, e.g. 0.5).
@@ -50,7 +53,10 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - The level starts with `num_packets` packets at the source person. **The source (You) has no
   processing time:** sent pigeons go straight out on the next tick, and acks count the moment
   they land home. Everyone else batches as above.
-- **Sending:** `Simulation.send(route, packets, ack_route=None)`. `packets` is a list of specific
+- **Sending (UI):** Send (Space) sends **every route its own count** (Route 1 at 2 + Route 2 at 4
+  = Send 6). A route's count is set on its card (click its line: -/+, mouse wheel or +/- keys) and
+  can be **0** (it sits out). The card's own "Send n" sends just that route.
+- **Sending (backend):** `Simulation.send(route, packets, ack_route=None)`. `packets` is a list of specific
   numbers, or an int = "next N unacked" (never-sent first, then oldest). Any number of routes,
   at any time.
 - **Resending:** any un-acked packet can be sent again whenever the player likes; duplicate copies
@@ -66,21 +72,26 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
   crashed person **keeps the pigeons they hold** (frozen, resumed after a successful reboot),
   drops anything that arrives while down, and **stays down until a reboot pigeon fixes them**.
+  Crashes are **visible**: the person shows **asleep** (closed eyes, snoring Zs, ASLEEP tag) and
+  a "fell asleep" popup appears. Every level has some (level 1: 0.01 per person per tick).
 - **Halting:** `Simulation.halt(node)` holds a person for **one more step**: they still receive
   and process pigeons but send nothing (their outbox waits), then carry on. Halts **stack**:
   halting someone already halted adds another step (no cancelling). Any person can be halted,
   You included. Use: a cat's paw dots show how many steps it will hunt; pigeons already flying
   into it can't be saved, but halting the sender keeps the next batch out of its last tick
   instead of taking a long detour.
-- **Reboots are targeted and always work:** `Simulation.reboot(node)` sends a **reboot pigeon**
-  from the source to that person (not source/destination; one at a time per person), along the
-  shortest path avoiding crashed people and cats where possible. Reboot pigeons **jump every
+- **Reboots ("Awaken" in the UI: button, tags, popups) are targeted and always work, and only
+  for people who are asleep** (awake ones are refused, in `Simulation.reboot` too): `Simulation.reboot(node, route)` sends a **reboot
+  pigeon** from the source to that person (not source/destination; one at a time per person)
+  **down one of the player's routes** that passes them (the UI picks it: a way out, or an ACK way
+  back flown backwards). No route through them = can't reboot them; someone asleep earlier on the
+  way = wake them first. Reboot pigeons **jump every
   queue**: they skip processing, leave before anything else and are handled first on arrival (so
   a person who comes back up also catches the rest of that tick's arrivals). Cats can eat them,
   and one passing through a crashed person is lost like any pigeon. When it reaches its target
   the reboot **always succeeds**: a crashed person comes back up (keeping what they hold); a
   healthy one is unaffected, so guessing wrong only wastes the pigeon. Crashed people look like
-  busy ones; the result shows the same either way (D = debug reveal).
+  busy ones; the result shows the same either way.
 
 ## UI (decided)
 
@@ -94,24 +105,29 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   stars, under 1.5x par for 2. Win screen has stars, confetti, Replay and Next Level.
 - **Tutorial ("Pigeon School")** is first and the game starts on it. A lesson card at the bottom of
   the map teaches one mechanic at a time and waits for the player to do it, with a pulsing ring +
-  arrow on what to use: welcome, draw a route (click HQ), way back (click HQ again), Send, Step
-  (batches), first ACK, a cat (drag the route around it), a short-stay cat (halt the person
-  sending into it), resend (Send resends the oldest un-acked), a crash
-  (R + click them), finish. Its map has **no random cats or crashes**: the script in
-  `game/tutorial.py` places its two cats and one crash itself (`Simulation.place_cat` /
-  `Simulation.crash`), so it plays out the same every time. It is **strict**: each lesson only
-  allows the action it teaches (`Tutorial.blocked`; e.g. only clicking HQ, only Send, only
-  halting the right person). Anything else is refused with a bonk, the card shakes and a red
-  "Not yet!" note says what to do. The last lesson is free play. The win screen waits for the last
-  lesson. "Skip tutorial" on the card (or Ctrl+S) jumps to Level 1.
+  arrow on what to use. Every scripted event is **staged so the action makes sense right then**:
+  welcome, draw a route (click HQ), way back (click HQ again), Send 5, Step twice (pigeons spread
+  out), **cat → reroute to save them** (a cat lands on a line just as pigeons fly into its near end;
+  drag that line onto the one person who swaps it), first ACK, **pigeon count** (open the route's
+  card, set it to 3, Send), **halt to save them** (a 2-tick cat lands on You's first line right as
+  those 3 wait to leave; halt You), **someone falls asleep** just ahead of those pigeons (some
+  really are lost; awaken them), **resend** (Send resends exactly the lost ones), finish (free play).
+  It is **deterministic**: no random cats or crashes on its map, the script places its cats and
+  sleeper (`Simulation.place_cat` / `Simulation.crash`), the random generator is seeded, and it is
+  **strict**: each lesson only allows the action it teaches (`Tutorial.blocked`, including which
+  line may be dropped on whom). Anything else is refused with a bonk, the card shakes and a red
+  "Not yet!" note says what to do. After the cat, ACK, halt, sleep and resend lessons the card
+  says what to watch (`Lesson.after`) and the player Steps one tick before the next lesson. The
+  win screen waits for the last lesson. "Skip tutorial" on the card (or Ctrl+S) jumps to Level 1.
 - No side panel and no how-to-play card: the map fills the screen under the top bar. Each level
   opens with a title banner. Top-bar buttons show a **tooltip** (name, key, what it does) on hover.
 - **Drawing routes (waypoints):** click any person and the route finds the shortest way there
   (dashed preview while you hover). Click HQ to finish the trip out; then click HQ again for the
   same way back, or click people to choose a different way home and finish on You. Each finished
   round trip becomes a route with its own colour; each Send sends up to 5 pigeons per route.
-  Click a route's line to select it: a red "✕ Delete Route n" button appears where you clicked
-  (Delete or X does the same; right-click deselects).
+  Click a route's line to pick it: a little card appears where you clicked with [-] count [+],
+  "Send n" and "✕ Delete" (Delete/X keys too). Clicking anywhere else closes it (Send and Step
+  keep it, so you can send-step-send).
 - **Route limits** (`Level.route_limit`, `Level.routes_per_line`): at most `nodes // 4 + 1` routes
   per level (tutorial and 1: 2, level 2: 3, 3 and 4: 4, 5: 5; `max_routes` overrides) and at most
   4 **lanes** on any one line, where each route's way out and its ACK way back are a lane each (so
@@ -126,19 +142,24 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Separate ACK routes:** dragging an ACK lane reroutes only the ACKs (the sender stays put);
   dragging a sender lane leaves a separate ACK route alone (with "same way back" the ACKs follow
   it). Backspace undoes, right-click on water cancels.
-- **Rerouting part of a route:** drag any route's line onto a person and the route bends through
-  them, rejoining the old path as soon as it can (dropping it on a later stop = shortcut;
-  dropping the way out on a different HQ makes the route finish there).
+- **Rerouting part of a route:** drag any route's line onto a person and the route takes the
+  **smallest change** that goes through them, replacing a stretch that contains the dragged line
+  (dropping a line on someone linked to both its ends swaps just that line; a later stop =
+  shortcut; the way out dropped on a different HQ finishes there).
   Pigeons already on their way that haven't passed the changed bit switch to the new path
   (`Simulation.reroute`). There is deliberately **no automatic detour** around cats: dodging
   them is the player's job.
-- **Send** (Space) sends each route its count of unacked pigeons (never-sent first, then oldest,
+- **Send** (Space) shows its total and, with several routes, the breakdown ("Send 5 · R1 3 · R2 2").
+  It sends each route its count of unacked pigeons (never-sent first, then oldest,
   i.e. it resends).
 - **Cats:** a cat leaps out of the sea onto a line when it arrives (meow + "!"), sits there with
-  paw dots counting its ticks left while the line glows red, pounces on pigeons ("CHOMP!",
+  paw dots counting its ticks left while the line glows red (a red hazard band drawn over any
+  route lanes on it), pounces on pigeons ("CHOMP!",
   feathers, screen shake) and hops back into the sea when done.
-- **Crashed people look like they're buffering:** same spinner bubble and pigeon count as a busy
-  person (pigeons that fly into them pile onto the count); only their progress bar never moves.
+- **Crashed people are asleep** (see Crashes). Pigeons drawn on the map fly along their own
+  route's lane, not the middle of the line.
+- **Errors** (anything that can't be done) show as a big red toast on the map with a bonk; the
+  top-bar status line is for normal news.
 - **Reboot:** press R (or B, or the top-bar Reboot button, which turns into Cancel) to arm
   reboot mode (crosshair pointer), then click a person to send them a reboot pigeon. R again or
   right-click cancels. The target shows a "REBOOT COMING" tag, then REBOOTED! when it lands.
@@ -152,7 +173,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   of all other scenery, so nothing overlaps or gets cut off at the edge.
 - Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
   cancel drawing · H then click a person = halt them for a step · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
-  level · 0 or T tutorial · Ctrl+S skip level (counts as a win) · D debug (shows crashed people) · Esc quit.
+  level · 0 or T tutorial · Ctrl+S skip level (counts as a win) · Esc quit.
 
 ## Code layout
 

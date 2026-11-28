@@ -32,7 +32,7 @@ class Node:
         self.y = y
         self.edges: list[Edge] = []  # adjacency list
 
-        self.is_down = False         # crashed; hidden from the player
+        self.is_down = False         # crashed: shown asleep until a reboot pigeon wakes them
         self.reboot_pending = False  # a reboot pigeon is on its way to them
         # What a crashed person still *appears* to be working on, so the UI can show
         # them "buffering" exactly like a busy person (the player can't tell which).

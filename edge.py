@@ -17,7 +17,9 @@ class Edge:
     Cats: at the end of each tick, a link without a cat has `fail_chance` of
     a cat turning up. The cat sits on the link for a few ticks (`cat_ticks`),
     snatching pigeons that cross it, then leaves. Cats are visible to the
-    player, so they can route around them.
+    player, so they can route around them, and a cat only catches pigeons that
+    set off along the link after it appeared (`cat_fresh`: the pigeons already
+    flying when it turned up land safely).
     """
 
     def __init__(self, node_a: Node, node_b: Node, capacity: int, fail_chance: float):
@@ -33,6 +35,7 @@ class Edge:
         self.capacity = capacity
         self.fail_chance = fail_chance  # chance per tick that a cat turns up
         self.cat_ticks = 0              # ticks the current cat will keep hunting (0 = no cat)
+        self.cat_fresh = False          # cat just arrived: the pigeons flying now set off before it
         self.in_transit: list[tuple[Packet, Node]] = []  # (packet, node it's heading to)
 
     @property
@@ -75,6 +78,7 @@ class Edge:
         if self.has_cat or random.random() >= self.fail_chance:
             return False
         self.cat_ticks = random.randint(*stay)
+        self.cat_fresh = True
         return True
 
     def __repr__(self) -> str:

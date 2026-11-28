@@ -18,7 +18,7 @@ class Level:
     crash_chance: float    # per person per tick
     par_ticks: int = 60    # finish within this for 3 stars (x1.5 for 2 stars)
     tagline: str = ""      # one-liner shown on the level card
-    cat_stay: tuple[int, int] = (2, 3)  # ticks a cat hunts on a line
+    cat_stay: tuple[int, int] = (3, 4)  # ticks a cat sits on a line (the first only lets in-flight pigeons by)
     cat_appetite: int = 1               # pigeons a cat snatches per tick
     theme: int = 0         # backdrop: 0 park, 1 beach, 2 storm, 3 container port, 4 sunset town
     bird: str = "pigeon"   # messenger bird (game/sprites.py BIRD_SPECIES); every level has its own
@@ -70,10 +70,10 @@ def tutorial() -> Level:
         [
             ("You", "Ana", 2, 0.0),
             ("You", "Ben", 2, 0.0),
-            ("Ana", "Ben", 1, 0.0),
+            ("Ana", "Ben", 2, 0.0),
             ("Ana", "Cleo", 2, 0.0),
             ("Ben", "Dev", 2, 0.0),
-            ("Cleo", "Dev", 1, 0.0),
+            ("Cleo", "Dev", 2, 0.0),
             ("Cleo", "HQ", 2, 0.0),
             ("Dev", "HQ", 2, 0.0),
         ],
@@ -82,12 +82,12 @@ def tutorial() -> Level:
         name="Tutorial: Pigeon School",
         tagline="Learn the ropes, one step at a time.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=6, ack_timeout=12, crash_chance=0.0, par_ticks=40, theme=0, bird="pigeon", tutorial=True,
+        num_packets=8, ack_timeout=12, crash_chance=0.0, par_ticks=32, theme=0, bird="pigeon", tutorial=True,
     )
 
 
 def level_one() -> Level:
-    # Gentle start: two obvious ways across, rare cats, nobody crashes.
+    # Gentle start: two obvious ways across, rare cats, the odd nap.
     g = _build(
         {
             "You":  (3.0, 80, 390),
@@ -112,7 +112,7 @@ def level_one() -> Level:
         name="Level 1: First Wave",
         tagline="Get 6 messages to HQ and hear back. Two routes beat one!",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=6, ack_timeout=14, crash_chance=0.0, par_ticks=18,
+        num_packets=6, ack_timeout=14, crash_chance=0.01, par_ticks=18,
         bird="robin",
     )
 
@@ -155,7 +155,7 @@ def level_two() -> Level:
         name="Level 2: Second Surge",
         tagline="More people, more cats. Split your pigeons across routes.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=14, ack_timeout=22, crash_chance=0.006, par_ticks=44,
+        num_packets=14, ack_timeout=22, crash_chance=0.009, par_ticks=44,
         theme=1, bird="seagull",
     )
 
@@ -208,7 +208,7 @@ def level_three() -> Level:
         name="Level 3: Storm Front",
         tagline="Bigger coast, hungrier cats, flakier people. Trust nobody.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=20, ack_timeout=28, crash_chance=0.01, par_ticks=85,
+        num_packets=20, ack_timeout=28, crash_chance=0.013, par_ticks=85,
         theme=2, bird="puffin",
     )
 
@@ -262,7 +262,7 @@ def level_four() -> Level:
         tagline="Two HQs now! Either one will do, so spread your pigeons over both.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["South HQ"]],
-        num_packets=20, ack_timeout=26, crash_chance=0.01, par_ticks=58,
+        num_packets=20, ack_timeout=26, crash_chance=0.013, par_ticks=58,
         theme=3, bird="pelican",
     )
 
@@ -323,7 +323,7 @@ def level_five() -> Level:
         tagline="Three HQs, one storm. Any HQ counts: find the clear way in.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["Mid HQ"], g.nodes["South HQ"]],
-        num_packets=24, ack_timeout=30, crash_chance=0.012, par_ticks=66,
+        num_packets=24, ack_timeout=30, crash_chance=0.015, par_ticks=66,
         theme=4, bird="duck",
     )
 

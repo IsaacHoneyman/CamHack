@@ -207,6 +207,10 @@ class Sfx:
         self.sounds["reboot"] = self._make(self._norm(self._mix(rise, sparkle)), 0.2)
         self.sounds["online"] = self._make(self._notes([523, 659, 784, 1047], 0.06, tail=0.12), 0.3)
 
+        # Someone fell asleep (crashed): a sleepy falling yawn
+        yawn = self._tone(0.5, 520, 300, partials=((1, 1.0, 1.0), (2, 0.25, 0.6)), tau=0.35, attack=0.08)
+        self.sounds["sleep"] = self._make(self._norm(yawn), 0.2)
+
         # Can't do that: a gentle descending "bonk-bonk"
         def bonk(f: float) -> list[float]:
             return self._tone(0.13, f, f * 0.97, partials=((1, 1.0, 1.0), (2, 0.3, 0.5), (3, 0.1, 0.3)), tau=0.06)

@@ -27,14 +27,16 @@ Flow of a game:
           `halt`) sends nothing this step; their pigeons wait,
        e. cats turn up on some cat-free links (each link's `fail_chance`) and
           stay for `cat_stay` ticks. They appear at the END of the tick, so the
-          player sees them before they start hunting. A cat never lands where
-          it would leave no cat-free path from source to any destination.
+          player sees them before they start hunting, and a cat only ever catches
+          pigeons that set off after it appeared (the ones already flying land
+          safely). A cat never lands where it would leave no cat-free path from
+          source to any destination.
   4. When a data packet reaches the destination, an ack for that packet
      number is sent along its ack route, using exactly the same rules.
   5. The level is complete when every packet has been acked.
 
-Nothing is announced when a packet is lost or a person crashes: the player
-works it out from missing acks.
+Nothing is announced when a packet is lost: the player works it out from
+missing acks. Crashed people are visible (the UI shows them asleep).
 """
 from __future__ import annotations
 
@@ -125,8 +127,10 @@ class Simulation:
     # ---- scripted events (the tutorial uses these instead of random ones) ----
 
     def place_cat(self, edge: Edge, ticks: int) -> None:
-        """Put a cat on `edge` right now, hunting for `ticks` ticks."""
+        """Put a cat on `edge` right now, hunting for `ticks` ticks. Like a random cat,
+        it lets the pigeons already flying along `edge` through."""
         edge.cat_ticks = max(1, ticks)
+        edge.cat_fresh = True
 
     def crash(self, node: Node) -> None:
         """Crash `node` right now (same rules as a random crash)."""
@@ -259,49 +263,26 @@ class Simulation:
         self.halted[node] = self.halted.get(node, 0) + 1
         return self.halted[node]
 
-    def reboot(self, node: Node) -> bool:
-        """Send a reboot pigeon from the source to `node`. Reboot pigeons jump every
+    def reboot(self, node: Node, route: list[Node]) -> bool:
+        """Send a reboot pigeon from the source to `node` along `route` (source ... node;
+        the UI takes it from one of the player's routes). Reboot pigeons jump every
         queue: they skip processing and leave before anything else. When it reaches
-        `node` they're rebooted, which always works: a crashed person comes back up
-        (keeping what they hold); a healthy one carries on as if nothing happened.
-        Returns False (nothing sent) for the source/destination, or if a reboot
-        pigeon is already on its way to them."""
-        if node is self.source or node in self.dests or node.reboot_pending:
+        `node` they're rebooted (the UI calls it "awaken"), which always works: they
+        come back up, keeping what they hold. Like any pigeon, cats can catch it and a
+        crashed person on the way loses it. Only crashed (asleep) people can be
+        rebooted. Returns False (nothing sent) for someone awake, the source /
+        destination, a bad route, or if a reboot pigeon is already on its way to them."""
+        if node is self.source or node in self.dests or node.reboot_pending or not node.is_down:
             return False
-        route = self._reboot_route(node)
-        if route is None:
+        if not self._valid_path(route, self.source, node):
             return False
+        route = list(route)
         packet = Packet(0)  # reboot pigeons have no packet number
         self.trips[packet] = Trip(route, 0, False, [], is_reboot=True)
         node.reboot_pending = True
         self.source.outbox.appendleft(packet)
         self.reboots_sent += 1
         return True
-
-    def _reboot_route(self, target: Node) -> list[Node] | None:
-        """Shortest way from the source to `target`, avoiding other crashed people
-        and cats if possible."""
-        for avoid_down, avoid_cats in ((True, True), (True, False), (False, False)):
-            prev: dict[Node, Node | None] = {self.source: None}
-            frontier = [self.source]
-            while frontier:
-                nxt_frontier = []
-                for u in frontier:
-                    if u is target:
-                        path = [u]
-                        while prev[path[-1]] is not None:
-                            path.append(prev[path[-1]])
-                        return path[::-1]
-                    for edge in u.edges:
-                        v = edge.other(u)
-                        if v in prev or (avoid_cats and edge.has_cat):
-                            continue
-                        if avoid_down and v.is_down and v is not target:
-                            continue
-                        prev[v] = u
-                        nxt_frontier.append(v)
-                frontier = nxt_frontier
-        return None
 
     def step(self) -> None:
         # Stepping after every packet is acked is allowed: the tutorial keeps the world
@@ -325,7 +306,7 @@ class Simulation:
         for edge in self.graph.edges:
             arrived = edge.deliver()
             eaten: set[int] = set()
-            if edge.has_cat and arrived:
+            if edge.has_cat and arrived and not edge.cat_fresh:  # fresh cat: these set off before it
                 k = min(self.cat_appetite, len(arrived))
                 eaten = set(random.sample(range(len(arrived)), k))
             for i, (packet, node) in enumerate(arrived):
@@ -336,6 +317,7 @@ class Simulation:
                     landed.append((packet, node))
             if edge.has_cat:
                 edge.cat_ticks -= 1
+                edge.cat_fresh = False
                 if not edge.has_cat:
                     self.cats_left.append(edge)
         landed.sort(key=lambda pn: not self.is_reboot(pn[0]))  # stable: reboots first

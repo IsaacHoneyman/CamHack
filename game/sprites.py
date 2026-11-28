@@ -351,6 +351,11 @@ class CartoonSpriteBank:
                 pygame.draw.line(surf, OUTLINE, (ex - 4, head_cy - 6), (ex + 4, head_cy + 2), 4)
                 pygame.draw.line(surf, OUTLINE, (ex + 4, head_cy - 6), (ex - 4, head_cy + 2), 4)
             pygame.draw.arc(surf, OUTLINE, (cx - 8, head_cy + 7, 16, 10), 0.2, math.pi - 0.2, 4)
+        elif state == "asleep":  # crashed: eyes shut, mouth a little open, snoozing
+            for ex in (cx - 10, cx + 10):
+                pygame.draw.arc(surf, OUTLINE, (ex - 6, head_cy - 8, 12, 9), math.pi + 0.3, -0.3, 4)
+            pygame.draw.ellipse(surf, (150, 70, 80), (cx - 4, head_cy + 6, 8, 9))
+            pygame.draw.ellipse(surf, OUTLINE, (cx - 4, head_cy + 6, 8, 9), 3)
         else:
             for ex in (cx - 10, cx + 10):
                 pygame.draw.ellipse(surf, WHITE, (ex - 5, head_cy - 9, 10, 12))
