@@ -256,6 +256,7 @@ class NetworkGameUI:
         self.selected_node: Node | None = None
         self.selected_edge: Edge | None = None
         self.drag: dict | None = None            # dragging a route line to reroute it
+        self.reboot_mode = False                 # armed by R: next person clicked gets rebooted
         self.hover_lane: tuple | None = None     # (plan, leg, hop) under the mouse
         self.hover_cat: Edge | None = None
         self.selected_plan: RoutePlan | None = None
@@ -276,7 +277,6 @@ class NetworkGameUI:
         self._egg_card: tuple | None = None  # (viewport height, polaroid surface)
         self._tag_cache: dict[tuple, pygame.Surface] = {}  # pigeon number tags
         self._splice_cache: dict[tuple, list[Node] | None] = {}  # reroute previews
-        self._bubble_btns: list[tuple[pygame.Rect, Node]] = []  # Reboot buttons drawn this frame
         self._cursor: int | None = None    # system cursor we last set
         self._cursor_set_at = -99.0
         self.confetti: list[dict] = []
@@ -284,8 +284,6 @@ class NetworkGameUI:
         self.shake = 0.0
         # hit-test rects recorded while drawing the (dynamically laid out) panel
         self._packet_grid_y: int | None = None
-        self._reboot_btn_rect: pygame.Rect | None = None
-        self._reboot_target: Node | None = None
         self._confetti_spawned = False
         self._same_way_btn_rect: pygame.Rect | None = None
         self._cancel_btn_rect: pygame.Rect | None = None
@@ -379,7 +377,7 @@ class NetworkGameUI:
         """The bit that would be added if you clicked the person under the mouse."""
         node = self.hovered_node
         path = self.active_path()
-        if node is None or self.over or self.drag is not None or node in path:
+        if node is None or self.over or self.drag is not None or self.reboot_mode or node in path:
             return None
         return self._waypoint_path(path, node)
 
@@ -764,19 +762,31 @@ class NetworkGameUI:
         self.plans.remove(plan)
         self.status_message = f"Removed route {plan.label}."
 
-    def reboot(self, node: Node) -> None:
-        if node is self.level.source or node is self.level.dest:
-            self.status_message = f"{node.name} is solid as a rock - no reboot needed."
+    def toggle_reboot_mode(self) -> None:
+        """R / B / the Reboot button: arm (or disarm) reboot mode; the next person
+        clicked gets a reboot pigeon."""
+        if self.over:
             return
-        if self.sim.reboot(node):
-            self.sfx.play("reboot")
-            self._popup("REBOOTING...", ACCENT_AMBER, ("node", node))
-            self.status_message = (
-                f"Power-cycling {node.name}: we'll know next tick. "
-                "They keep their pigeons, but anything arriving meanwhile is lost."
-            )
-        else:
-            self.status_message = f"{node.name} is already rebooting."
+        self.reboot_mode = not self.reboot_mode
+        self.status_message = (
+            "Reboot: click the person to send a reboot pigeon to (R or right-click to cancel)."
+            if self.reboot_mode else "Reboot cancelled.")
+
+    def reboot(self, node: Node) -> None:
+        """Send a reboot pigeon to `node` (reboot mode's click)."""
+        self.reboot_mode = False
+        if node is self.level.source or node is self.level.dest:
+            self.status_message = f"{node.name} never crashes - no reboot needed."
+            return
+        if not self.sim.reboot(node):
+            self.status_message = f"A reboot pigeon is already on its way to {node.name}."
+            return
+        self.sfx.play("reboot")
+        self._popup("REBOOT SENT", ACCENT_AMBER, ("node", self.level.source))
+        self.status_message = (
+            f"Reboot pigeon heading for {node.name}. It skips every queue and always works "
+            "when it gets there. Step to fly it."
+        )
 
     def step(self) -> None:
         if self.over:
@@ -833,17 +843,11 @@ class NetworkGameUI:
             events.append(f"{n} ack{'s' if n != 1 else ''} home")
 
         # Reboot results
-        for node, ok in self.sim.reboot_results:
-            if ok:
-                self._popup("BACK ONLINE!", ACCENT_GREEN, ("node", node))
-                self._burst(("node", node), ACCENT_AMBER, 16, sparkle=True)
-                self.sfx.play("online")
-                events.append(f"{node.name} rebooted OK")
-            else:
-                self._popup("REBOOT FAILED", ACCENT_RED, ("node", node))
-                self._burst(("node", node), (150, 160, 175), 10, sparkle=False)
-                self.sfx.play("fail")
-                events.append(f"{node.name}'s reboot failed")
+        for node in self.sim.reboot_results:  # same show whether or not they'd crashed
+            self._popup("REBOOTED!", ACCENT_GREEN, ("node", node))
+            self._burst(("node", node), ACCENT_AMBER, 16, sparkle=True)
+            self.sfx.play("online")
+            events.append(f"{node.name} rebooted")
 
         if events:
             self.status_message = f"Tick {self.sim.tick}: " + "; ".join(events) + "."
@@ -870,6 +874,8 @@ class NetworkGameUI:
             ("help", 40, "?", True, ACCENT_BLUE),
             ("restart", 82, "Restart", True, ACCENT_BLUE),
             ("sound", 80, "Muted" if self.sfx.muted else "Sound", self.sfx.enabled, ACCENT_BLUE),
+            ("reboot", 86, "Cancel" if self.reboot_mode else "Reboot", live,
+             ACCENT_RED if self.reboot_mode else ACCENT_AMBER),
             ("step", 70, "Step", live, ACCENT_CYAN),
             ("send", 150, send_label, planned > 0 and live, ACCENT_GREEN),
         ):
@@ -965,19 +971,14 @@ class NetworkGameUI:
             if self._cancel_btn_rect and self._cancel_btn_rect.collidepoint(event.pos):
                 self.cancel_draft()
                 return
-            if self._reboot_btn_rect and self._reboot_btn_rect.collidepoint(event.pos):
-                if self._reboot_target is not None:
-                    self.reboot(self._reboot_target)
-                return
-            for btn, target in self._bubble_btns:
-                if btn.collidepoint(event.pos):
-                    self.reboot(target)
-                    return
             if self._handle_packet_chip_click(event.pos, inspector):
                 return
             node, edge = self.hit_test(event.pos, viewport)
             drawing = self.drawing_back or len(self.route) > 1
             lane = None if (node or drawing) else self._lane_at(event.pos, viewport)
+            if node is not None and self.reboot_mode:
+                self.reboot(node)
+                return
             if node is not None:
                 self._click_person(node)
             elif lane is not None:
@@ -992,12 +993,10 @@ class NetworkGameUI:
             if self.drag is not None:
                 self.drag = None  # right-click aborts a drag
                 return
-            node, _ = self.hit_test(event.pos, viewport)
-            if node is not None:
-                self.selected_node, self.selected_edge = node, None
-                self.reboot(node)
-            else:
-                self.cancel_draft()
+            if self.reboot_mode:
+                self.toggle_reboot_mode()
+                return
+            self.cancel_draft()
 
         elif event.type == pygame.MOUSEWHEEL and not self.over:
             mouse = pygame.mouse.get_pos()
@@ -1013,8 +1012,8 @@ class NetworkGameUI:
                 self.show_help = True
             elif key == pygame.K_m:
                 self._press("sound")
-            elif key == pygame.K_r:
-                self.reset_level()
+            elif key == pygame.K_r and self.over:
+                self.reset_level()  # win screen: Replay (R)
             elif key == pygame.K_n and self.over:
                 self.next_level()
             elif key == pygame.K_d:
@@ -1030,16 +1029,16 @@ class NetworkGameUI:
                 self.step()
             elif key == pygame.K_BACKSPACE:
                 self.undo()
-            elif key == pygame.K_b:  # undocumented alias: reboot whoever you're hovering
-                node = self.hovered_node or self.selected_node
-                if node is not None:
-                    self.reboot(node)
+            elif key in (pygame.K_r, pygame.K_b):
+                self.toggle_reboot_mode()
 
     def _press(self, key: str) -> None:
         if key == "send":
             self.send_all()
         elif key == "step":
             self.step()
+        elif key == "reboot":
+            self.toggle_reboot_mode()
         elif key == "sound":
             muted = self.sfx.toggle_mute()
             self.status_message = "Sound off." if muted else "Sound on."
@@ -1227,7 +1226,6 @@ class NetworkGameUI:
         top_bar, viewport, inspector = self.layout_rects(*size)
         btns = self.buttons(top_bar, size)
         mouse_pos = pygame.mouse.get_pos()
-        self._bubble_btns = []
 
         self._draw_top_bar(surface, top_bar, btns, mouse_pos)
         self._draw_viewport(surface, viewport)
@@ -1246,10 +1244,11 @@ class NetworkGameUI:
         OS/window system (e.g. while drawing a route) can never stay stuck."""
         clickable = not self.show_help and (
             any(b.enabled and b.rect.collidepoint(mouse_pos) for b in btns.values())
-            or any(r.collidepoint(mouse_pos) for r, _ in self._bubble_btns)
             or (not self.over and (self.hovered_node or self.hover_cat or self.hover_lane
                                    or self.drag is not None)))
         want = pygame.SYSTEM_CURSOR_HAND if clickable else pygame.SYSTEM_CURSOR_ARROW
+        if self.reboot_mode and not self.over and not self.show_help:
+            want = pygame.SYSTEM_CURSOR_CROSSHAIR
         if want != self._cursor or self.elapsed - self._cursor_set_at > 1.0:
             try:
                 pygame.mouse.set_cursor(want)
@@ -1293,7 +1292,7 @@ class NetworkGameUI:
         surface.blit(self.font_small.render(self.status_message, True, ACCENT_CYAN), (rect.x + 16, rect.y + 36))
         surface.set_clip(old_clip)
 
-        for key in ("send", "step", "sound", "restart", "help"):
+        for key in ("send", "step", "reboot", "sound", "restart", "help"):
             btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
 
     def _draw_viewport(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
@@ -1345,6 +1344,11 @@ class NetworkGameUI:
         pygame.draw.rect(surface, OUTLINE, viewport, width=2, border_radius=14)
 
     # ---- level backdrops: 1 = park, 2 = beach, 3 = storm (cycles for extra levels)
+
+    @property
+    def bird_species(self) -> str:
+        """The messenger bird that suits this level's backdrop."""
+        return ("pigeon", "seagull", "puffin")[self.level_index % 3]
 
     def _draw_level_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         theme = self.level_index % 3
@@ -1843,7 +1847,15 @@ class NetworkGameUI:
         if self.drag is not None or self.over or not vp.collidepoint(self.mouse):
             return
         mx, my = self.mouse
-        if self.hover_cat is not None:
+        if self.reboot_mode:
+            node = self.hovered_node
+            if node is None:
+                tip = "Click someone to reboot them"
+            elif node is self.level.source or node is self.level.dest:
+                tip = f"{node.name} never crashes"
+            else:
+                tip = f"Reboot {node.name}"
+        elif self.hover_cat is not None:
             n = self.hover_cat.cat_ticks
             tip = f"Cat! Snatches a pigeon a tick for {n} more tick{'s' if n != 1 else ''}"
         elif self.hover_lane is not None:
@@ -1966,8 +1978,6 @@ class NetworkGameUI:
         pygame.draw.ellipse(surface, (48, 114, 62) if not is_down_debug else (128, 54, 60), foot_shadow)
 
         bob = int(math.sin(self.elapsed * 9.0) * 2) if busy and not is_down_debug else 0
-        if node.reboot_pending:  # shivering while power-cycling
-            bob += int(math.sin(self.elapsed * 40) * 2)
         person_sprite = self.sprites.get_person(node.name, role=role, state=sprite_state)
         surface.blit(person_sprite, person_sprite.get_rect(midbottom=(pos[0], pos[1] + 4 + bob)))
 
@@ -1988,7 +1998,7 @@ class NetworkGameUI:
             surface.blit(q_txt, q_txt.get_rect(center=q_pos))
 
         if node.reboot_pending:
-            rb_surf = self.font_badge.render("⟳ REBOOTING", True, OUTLINE)
+            rb_surf = self.font_badge.render("⟳ REBOOT COMING", True, OUTLINE)
             rb_rect = rb_surf.get_rect(center=(pos[0], pos[1] + 46))
             rb_pill = rb_rect.inflate(10, 4)
             pygame.draw.rect(surface, ACCENT_AMBER, rb_pill, border_radius=6)
@@ -2026,9 +2036,7 @@ class NetworkGameUI:
             pygame.draw.circle(surface, (248, 250, 255), (px, py), r)
             pygame.draw.circle(surface, OUTLINE, (px, py), r, 2)
         text_surf = self.font_badge.render(f"x{count}", True, OUTLINE)
-        relay = node is not self.level.source and node is not self.level.dest
-        btn_w = 58 if relay else 0
-        bw, bh = max(64, text_surf.get_width() + 40) + btn_w, 34
+        bw, bh = max(64, text_surf.get_width() + 40), 34
         bx = head_x + side * 20 if side == 1 else head_x + side * 20 - bw
         bubble = pygame.Rect(bx, head_y - 14 - bh, bw, bh)
         pygame.draw.rect(surface, PANEL_SHADOW, bubble.move(0, 3), border_radius=13)
@@ -2043,28 +2051,12 @@ class NetworkGameUI:
                                (int(spin_c[0] + math.cos(ang) * 7), int(spin_c[1] + math.sin(ang) * 7)),
                                2 if fade else 3)
         surface.blit(text_surf, text_surf.get_rect(midleft=(bubble.x + 28, bubble.y + 13)))
-        bar_bg = pygame.Rect(bubble.x + 8, bubble.bottom - 10, bubble.w - 16 - btn_w, 5)
+        bar_bg = pygame.Rect(bubble.x + 8, bubble.bottom - 10, bubble.w - 16, 5)
         pygame.draw.rect(surface, (214, 224, 238), bar_bg, border_radius=3)
         if frac > 0:
             pygame.draw.rect(surface, ACCENT_AMBER, pygame.Rect(bar_bg.x, bar_bg.y, max(3, int(bar_bg.w * frac)), bar_bg.h),
                              border_radius=3)
         pygame.draw.rect(surface, OUTLINE, bar_bg, width=1, border_radius=3)
-        if relay:
-            self._draw_bubble_reboot(surface, node, pygame.Rect(bubble.right - btn_w - 2, bubble.y + 5, btn_w - 4, bh - 10))
-
-    def _draw_bubble_reboot(self, surface, node: Node, btn: pygame.Rect) -> None:
-        """Small Reboot button on a person's buffering bubble (stuck or just busy -
-        the player can't tell). Shows '...' while a reboot is already queued."""
-        pending = node.reboot_pending
-        hover = not pending and btn.collidepoint(self.mouse)
-        fill = (214, 224, 238) if pending else (ACCENT_AMBER if hover else (255, 226, 150))
-        pygame.draw.rect(surface, OUTLINE, btn.move(0, 2), border_radius=7)
-        pygame.draw.rect(surface, fill, btn.move(0, 1 if hover else 0), border_radius=7)
-        pygame.draw.rect(surface, OUTLINE, btn.move(0, 1 if hover else 0), width=2, border_radius=7)
-        label = self.font_small.render("..." if pending else "Reboot", True, TEXT_DIM if pending else OUTLINE)
-        surface.blit(label, label.get_rect(center=btn.move(0, 1 if hover else 0).center))
-        if not pending:
-            self._bubble_btns.append((btn, node))
 
     def _draw_packet_pigeon(self, surface, viewport, edge: Edge, packet: Packet, dest: Node, index: int) -> None:
         start = edge.other(dest)
@@ -2076,20 +2068,26 @@ class NetworkGameUI:
         py = sy + (dy - sy) * t + math.sin(self.elapsed * 9.0 + packet.number) * 3.0
         pygame.draw.ellipse(surface, (18, 48, 76), (int(px) - 11, int(py) + 18, 22, 7))
         is_ack = self.sim.is_ack(packet)
+        is_reboot = self.sim.is_reboot(packet)
         facing_right = dx >= sx
-        sprite = self.sprites.get_pigeon(is_ack, int((self.elapsed * 11.0 + packet.number) % 3), facing_right)
+        sprite = self.sprites.get_pigeon(is_ack, int((self.elapsed * 11.0 + packet.number) % 3), facing_right,
+                                         self.bird_species, reboot=is_reboot)
         angle = -math.degrees(math.atan2(dy - sy, abs(dx - sx) + 1e-6)) * 0.35
         angle = max(-22.0, min(22.0, angle if facing_right else -angle))
         rotated = pygame.transform.rotozoom(sprite, angle, 1.0)
-        if is_ack:  # pulsing green halo so acks read as "coming home" at a glance
+        if is_ack or is_reboot:  # pulsing halo: green = ack coming home, amber = reboot
             r = 21 + 2 * math.sin(self.elapsed * 6 + packet.number)
+            ring = ACCENT_AMBER if is_reboot else ACCENT_GREEN
             halo = pygame.Surface((64, 64), pygame.SRCALPHA)
             pygame.draw.circle(halo, (255, 255, 255, 110), (32, 32), r)
             pygame.draw.circle(halo, (*OUTLINE, 230), (32, 32), r + 1, 2)
-            pygame.draw.circle(halo, (*ACCENT_GREEN, 255), (32, 32), r - 1, 3)
+            pygame.draw.circle(halo, (*ring, 255), (32, 32), r - 1, 3)
             surface.blit(halo, halo.get_rect(center=(int(px), int(py))))
         surface.blit(rotated, rotated.get_rect(center=(int(px), int(py) - 2)))
-        tag = self._pigeon_tag(packet.number, is_ack, self.plan_colour_for(packet))
+        if is_reboot:
+            tag = self._pigeon_tag(0, False, None, reboot=True)
+        else:
+            tag = self._pigeon_tag(packet.number, is_ack, self.plan_colour_for(packet))
         surface.blit(tag, tag.get_rect(midbottom=(int(px), int(py) - 16)))
         if self.elapsed < self.love_until:
             beat = 1 + 0.25 * abs(math.sin(self.elapsed * 6 + packet.number))
@@ -2097,18 +2095,18 @@ class NetworkGameUI:
             if random.random() < 0.04:
                 self._spawn_heart(px, py - 26)
 
-    def _pigeon_tag(self, number: int, is_ack: bool, plan_col) -> pygame.Surface:
+    def _pigeon_tag(self, number: int, is_ack: bool, plan_col, reboot: bool = False) -> pygame.Surface:
         """Number tag flown above each pigeon: '#7' (white, edged in its route's colour)
-        for data, 'ACK #7' (solid green) for acks. Cached."""
-        key = (number, is_ack, plan_col)
+        for data, 'ACK #7' (solid green) for acks, 'REBOOT' (amber) for reboot pigeons. Cached."""
+        key = (number, is_ack, plan_col, reboot)
         tag = self._tag_cache.get(key)
         if tag is None:
-            text = f"ACK #{number}" if is_ack else f"#{number}"
+            text = "REBOOT" if reboot else (f"ACK #{number}" if is_ack else f"#{number}")
             txt = self.font_small.render(text, True, OUTLINE)
             w, h = txt.get_width() + 10, txt.get_height() + 2
             tag = pygame.Surface((w, h + 2), pygame.SRCALPHA)
-            fill = ACCENT_GREEN if is_ack else (250, 250, 244)
-            edge = OUTLINE if is_ack or plan_col is None else plan_col
+            fill = ACCENT_AMBER if reboot else ACCENT_GREEN if is_ack else (250, 250, 244)
+            edge = OUTLINE if is_ack or reboot or plan_col is None else plan_col
             pygame.draw.rect(tag, OUTLINE, (0, 2, w, h), border_radius=6)
             pygame.draw.rect(tag, fill, (0, 0, w, h), border_radius=6)
             pygame.draw.rect(tag, edge, (0, 0, w, h), width=2, border_radius=6)
@@ -2186,7 +2184,8 @@ class NetworkGameUI:
                 x, y = sx + (tx - sx) * k, sy + (ty - sy) * k - math.sin(k * math.pi) * 40
                 for src_n, dst_n, t, is_ack, num in p["prey"]:
                     qx, qy = self._lerp_nodes(src_n, dst_n, t, vp)
-                    pig = self.sprites.get_pigeon(is_ack, int((self.elapsed * 11.0 + num) % 3), qx <= self.node_pos(dst_n, vp)[0])
+                    pig = self.sprites.get_pigeon(is_ack, int((self.elapsed * 11.0 + num) % 3), qx <= self.node_pos(dst_n, vp)[0],
+                                                  self.bird_species)
                     surface.blit(pig, pig.get_rect(center=(int(qx), int(qy) - 2)))
                 self._blit_cat(surface, x, y, 1.0, self.elapsed * 8)
             elif age < 0.55:
@@ -2408,7 +2407,7 @@ class NetworkGameUI:
             pygame.draw.line(surface, PANEL_BORDER, (x, footer_y - 8), (rect.right - 16, footer_y - 8), 2)
             for i, line in enumerate((
                 "Click people: draw  ·  Drag a route: reroute",
-                "Split: copy a route  ·  Right-click: reboot",
+                "Split: copy a route  ·  R + click: reboot",
                 "Space send  ·  Enter step  ·  H help",
             )):
                 surface.blit(self.font_small.render(line, True, TEXT_DIM), (x, footer_y + i * 18))
@@ -2500,7 +2499,6 @@ class NetworkGameUI:
         return self._draw_wrapped_text(surface, hint, self.font_small, TEXT_DIM, x, y, w) + 6
 
     def _draw_selection_info(self, surface, x: int, y: int, w: int, mouse) -> int:
-        self._reboot_btn_rect = None
         node = self.hovered_node or self.selected_node
         edge = None if node else (self.hovered_edge or self.selected_edge)
         if node is not None:
@@ -2518,18 +2516,9 @@ class NetworkGameUI:
                 y += 17
             if node not in (self.level.source, self.level.dest) and not self.over:
                 y += 4
-                pending = node.reboot_pending
-                btn = Button(pygame.Rect(x, y, w, 30),
-                             "Rebooting... (next tick)" if pending else f"⟳ Reboot {node.name}",
-                             not pending, ACCENT_RED)
-                btn.draw(surface, self.font_body, btn.rect.collidepoint(mouse))
-                if not pending:
-                    self._reboot_btn_rect = btn.rect
-                    self._reboot_target = node
-                y += 38
                 y = self._draw_wrapped_text(
-                    surface, "Stuck buffering? Might be crashed. Rebooting fixes crashes (sometimes) "
-                             "but knocks out healthy people. Tip: right-click them on the map.",
+                    surface, "Stuck buffering? Might be crashed. Reboot (R), then click them: a reboot pigeon "
+                             "flies to them, skipping every queue, and always works.",
                     self.font_small, TEXT_DIM, x, y, w)
         elif edge is not None:
             surface.blit(self.font_heading.render(f"LINE  {edge.node_a.name} ↔ {edge.node_b.name}", True,
@@ -2633,7 +2622,7 @@ class NetworkGameUI:
              "Cats sit on lines and snatch a pigeon a tick. Drag a route's line onto someone to bend "
              "it round them, or Split a route to spread your pigeons."),
             (ACCENT_RED, "People crash... silently",
-             "Crashed people just look stuck buffering. Right-click to reboot: they keep their pigeons, but new arrivals are lost until they're back."),
+             "Crashed people look stuck buffering. Press R, then click someone: a reboot pigeon flies to them, skips queues and always works. They keep their pigeons."),
             (ACCENT_BLUE, "Beat par",
              "Get every ack home in as few ticks as you can for 3 stars."),
         ]
@@ -2648,7 +2637,7 @@ class NetworkGameUI:
             self._draw_wrapped_text(surface, body, self.font_body, TEXT_MUTED, card.x + 92, y + 26, card.w - 130)
             y += 66
         k = self.font_body.render(
-            "Space send  ·  Enter step  ·  Backspace undo  ·  Right-click reboot / cancel  ·  M mute  ·  H help",
+            "Space send  ·  Enter step  ·  R reboot  ·  Backspace undo  ·  Right-click cancel  ·  M mute  ·  H help",
             True, TEXT_DIM)
         surface.blit(k, k.get_rect(centerx=w // 2, bottom=card.bottom - 40))
         go = self.font_title.render("Click anywhere to play", True, ACCENT_AMBER)
