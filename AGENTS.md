@@ -52,8 +52,12 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 
 - **Fullscreen-only** application. It doesn't need to support windowed/resizable layouts.
 - Visual style is the dark "coastal radar / airwave" look in `game/ui.py`.
-- Controls: click nodes to build a route, Space = send N, Up/Down/wheel = change N,
-  Enter/Right = step, P = auto-play, right-click = clear route, R = restart, Esc = quit.
+- Routes: click people from source to destination; reaching the destination **saves** the route
+  (own colour on the map, the panel and its pigeons) and starts a fresh one. Each saved route
+  has its own pigeon count (+/- or mouse wheel in the panel, x to delete).
+  **Send All** (Space) sends every route its count; earlier routes get first pick of unsent pigeons.
+- Controls: Enter/Right = step, P = auto-play, Backspace = undo last node,
+  right-click = stop drawing, R = restart, D = debug, Esc = quit.
 
 ## Code layout
 
