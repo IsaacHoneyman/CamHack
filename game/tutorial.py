@@ -45,7 +45,8 @@ LESSONS = [
            "Keep stepping until the first ACK arrives."),
     Lesson("cat", "A cat!",
            "Cats sit on a line and snatch a pigeon every tick they're there. Drag your route's "
-           "line (grab it anywhere along it) onto another person to bend it around the cat."),
+           "thick line (grab it anywhere along it) onto another person to bend it around the cat. "
+           "The thin arrowed line beside it is where the ACKs fly home."),
     Lesson("resend", "Resend lost pigeons",
            "Lost pigeons are never announced: you only notice a missing ACK. Click a chip in the "
            "PIGEONS panel that isn't green yet, then press Send to send that one again."),

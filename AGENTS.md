@@ -97,9 +97,16 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Drawing routes (waypoints):** click any person and the route finds the shortest way there
   (dashed preview while you hover). Click HQ to finish the trip out; then click HQ again for the
   same way back, or click people to choose a different way home and finish on You. Each finished
-  round trip becomes a route with its own colour, lane on the map (way back dashed if different)
-  and pigeon count (+/- or mouse wheel, x to delete). Clicking a route's "←" line redraws its way
-  back. Backspace undoes, right-click on water cancels.
+  round trip becomes a route with its own colour and pigeon count (+/- or mouse wheel, x to delete).
+- **Route lanes on the map:** every route is drawn as two outlined lanes side by side in its
+  colour: its sender lane and its **ACK lane** (white chevrons pointing home), always shown, even
+  when the ACKs come back the same way. Both are the same thickness (14px on a quiet line).
+  Lanes sharing a line sit side by side, but each line has a **max band width** (56px): the more
+  lanes through it, the thinner they all get (down to 3px), so busy lines don't clutter.
+- **Separate ACK routes:** dragging an ACK lane reroutes only the ACKs (the sender stays put);
+  dragging a sender lane leaves a separate ACK route alone (with "same way back" the ACKs follow
+  it). A separate ACK route gets its own panel row under its sender ("Route 1 ACKs": Redraw,
+  x = back to "same way back"). Clicking a route's "←" line also draws it an ACK route. Backspace undoes, right-click on water cancels.
 - **Split:** the Split button on a route copies it and shares its pigeons with the copy (which
   gets selected), so you can drag the copy elsewhere.
 - **Rerouting part of a route:** drag any route's line onto a person and the route bends through

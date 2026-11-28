@@ -57,14 +57,21 @@ HEART_RED = (238, 72, 110)
 INTRO_SECONDS = 3.2            # level title banner
 
 # Each saved route gets its own colour on the map, in the panel and on its pigeons.
-ROUTE_COLOURS = [
-    (248, 190, 72),   # amber
-    (196, 128, 255),  # violet
-    (255, 118, 168),  # pink
-    (120, 226, 120),  # green
-    (255, 150, 84),   # orange
-    (110, 170, 255),  # blue
+ROUTE_COLOURS = [   # saturated, and drawn with a dark outline, so they pop on every backdrop
+    (255, 204, 32),   # amber
+    (178, 108, 255),  # violet
+    (255, 72, 158),   # hot pink
+    (40, 216, 255),   # cyan (not green: that's grass, and ACKs)
+    (255, 124, 32),   # orange
+    (64, 124, 255),   # blue
 ]
+LANE_W = 14            # route / ACK lane thickness (colour, inside a dark outline) on a quiet line
+LANE_FOCUS_EXTRA = 4   # the hovered / selected lane is this much fatter
+LANE_GAP = 19          # centre-to-centre spacing of lanes sharing a line...
+LINE_BAND_MAX = 56     # ...until they'd fill more than this: then every lane on it gets thinner
+LANE_MIN_W = 3
+BACK_OFFSET = 15              # the way back being drawn runs this far beside the line
+ACK_ROW_H = 46                # panel row for a route's own ACK route
 BACK_COLOUR = ACCENT_GREEN     # the way-back (ack) path while you draw it
 DEFAULT_ROUTE_COUNT = 5
 PLAN_ROW_H = 64
@@ -268,6 +275,7 @@ class NetworkGameUI:
         self._big_font = pygame.font.SysFont(["comicsansms", "dejavusans", "verdana", "sans"], 120, bold=True)
         self._tag_cache: dict[tuple, pygame.Surface] = {}  # pigeon number tags
         self._splice_cache: dict[tuple, list[Node] | None] = {}  # reroute previews
+        self._lane_width: dict[tuple, int] = {}  # (plan, leg, hop) -> lane thickness, set by _lane_segments
         self._cursor: int | None = None    # system cursor we last set
         self._cursor_set_at = -99.0
         self.confetti: list[dict] = []
@@ -468,8 +476,7 @@ class NetworkGameUI:
         elif any(p.nodes == out and p.ack_route == back for p in self.plans):
             self.status_message = "You already have that exact round trip."
         else:
-            colour = ROUTE_COLOURS[self.next_colour % len(ROUTE_COLOURS)]
-            self.next_colour += 1
+            colour = self._free_colour()
             count = min(DEFAULT_ROUTE_COUNT, self.level.num_packets)
             self.plans.append(RoutePlan(list(out), count, colour, back))
             self.status_message = (
@@ -514,14 +521,15 @@ class NetworkGameUI:
         )
 
     def plan_rows(self, inspector: pygame.Rect) -> list[tuple[RoutePlan, dict[str, pygame.Rect]]]:
-        """Rects for each saved route row and its controls (shared by draw + input)."""
+        """Rects for each saved route row and its controls (shared by draw + input).
+        A route with its own ACK route gets a second row ("ack_row") right under it."""
         x, w = inspector.x + 16, inspector.w - 32
         y = inspector.y + 72
         rows = []
-        for i, plan in enumerate(self.plans[:MAX_PLAN_ROWS]):
-            row = pygame.Rect(x, y + i * PLAN_ROW_H, w, PLAN_ROW_H - 6)
+        for plan in self.plans[:MAX_PLAN_ROWS]:
+            row = pygame.Rect(x, y, w, PLAN_ROW_H - 6)
             by = row.y + 4
-            rows.append((plan, {
+            rects = {
                 "row": row,
                 "minus": pygame.Rect(row.right - 112, by, 24, 20),
                 "count": pygame.Rect(row.right - 88, by, 34, 20),
@@ -530,9 +538,17 @@ class NetworkGameUI:
                 "split": pygame.Rect(row.right - 160, by, 44, 20),
                 "back": pygame.Rect(row.x + 10, row.y + 40, row.w - 16, 16),
                 "warn": pygame.Rect(row.x + 76, row.y + 5, 56, 18),  # shown when a cat's on it
-            }))
+            }
+            y += PLAN_ROW_H
+            if plan.ack_route:
+                ack = pygame.Rect(x + 14, y - 4, w - 14, ACK_ROW_H - 4)
+                rects["ack_row"] = ack
+                rects["ack_remove"] = pygame.Rect(ack.right - 28, ack.y + 4, 24, 20)
+                rects["ack_redraw"] = pygame.Rect(ack.right - 90, ack.y + 4, 58, 20)
+                y += ACK_ROW_H
+            rects["bottom"] = pygame.Rect(x, y - 6, w, 0)
+            rows.append((plan, rects))
         return rows
-
     def plan_colour_for(self, packet: Packet) -> tuple[int, int, int] | None:
         trip = self.sim.trips.get(packet)
         if trip is None:
@@ -540,7 +556,7 @@ class NetworkGameUI:
         for plan in self.plans:
             path = plan.back_nodes if trip.is_ack else plan.nodes
             if path == trip.route:
-                return plan.colour
+                return self.lane_colour(plan, "back" if trip.is_ack else "out")
         for plan in self.plans:  # pigeons still on a route's old path after a reroute
             if any(trip.route == h or trip.route == h[::-1] for h in plan.history):
                 return plan.colour
@@ -686,33 +702,34 @@ class NetworkGameUI:
         return {a.edge_to(b) for a, b in hops} & cats
 
     def _lane_segments(self, vp: pygame.Rect) -> list[tuple]:
-        """Every drawn route lane: (plan, leg, hop index, p0, p1). Shared by draw + hit test."""
-        segs = []
-        shared: dict[Edge, list[tuple[RoutePlan, int]]] = {}
+        """Every drawn route lane: (plan, leg, hop index, p0, p1), p0 -> p1 in the direction
+        pigeons travel. Every route has an out lane and an ACK lane ("back", even when it's
+        the same way back); lanes sharing a line sit side by side. Shared by draw + hit test."""
+        shared: dict[Edge, list[tuple[RoutePlan, str, int, Node]]] = {}
         for plan in self.plans:
-            for i, (a, b) in enumerate(zip(plan.nodes, plan.nodes[1:])):
-                shared.setdefault(a.edge_to(b), []).append((plan, i))
+            legs = [("out", plan.nodes), ("back", plan.back_nodes)]  # ACK lane always shown
+            for leg, path in legs:
+                for i, (a, b) in enumerate(zip(path, path[1:])):
+                    shared.setdefault(a.edge_to(b), []).append((plan, leg, i, a))
+        segs = []
+        self._lane_width = {}
         for edge, users in shared.items():
             ux, uy = self.node_pos(edge.node_a, vp)
             vx, vy = self.node_pos(edge.node_b, vp)
             length = math.hypot(vx - ux, vy - uy) or 1.0
             nx, ny = -(vy - uy) / length, (vx - ux) / length
-            for j, (plan, i) in enumerate(users):
-                off = (j - (len(users) - 1) / 2) * 6
-                segs.append((plan, "out", i, (ux + nx * off, uy + ny * off), (vx + nx * off, vy + ny * off)))
-        for plan in self.plans:
-            if plan.ack_route is None:
-                continue
-            for i, (a, b) in enumerate(zip(plan.ack_route, plan.ack_route[1:])):
-                ax, ay = self.node_pos(a, vp)
-                bx, by = self.node_pos(b, vp)
-                length = math.hypot(bx - ax, by - ay) or 1.0
-                nx, ny = -(by - ay) / length * 11, (bx - ax) / length * 11
-                segs.append((plan, "back", i, (ax + nx, ay + ny), (bx + nx, by + ny)))
+            # Busy lines squeeze: the whole band of lanes never gets wider than LINE_BAND_MAX
+            pitch = min(LANE_GAP, LINE_BAND_MAX / len(users))
+            width = max(LANE_MIN_W, min(LANE_W, round(pitch) - 5))
+            for j, (plan, leg, i, start) in enumerate(users):
+                self._lane_width[(plan, leg, i)] = width
+                off = (j - (len(users) - 1) / 2) * pitch
+                pa = (ux + nx * off, uy + ny * off)
+                pb = (vx + nx * off, vy + ny * off)
+                segs.append((plan, leg, i, pa, pb) if start is edge.node_a else (plan, leg, i, pb, pa))
         return segs
-
     def _lane_at(self, pos: tuple[int, int], vp: pygame.Rect) -> tuple | None:
-        best, best_d = None, 12.0
+        best, best_d = None, 14.0
         for plan, leg, i, p0, p1 in self._lane_segments(vp):
             if math.dist(pos, p0) < 34 or math.dist(pos, p1) < 34:
                 continue  # near a person: that's a person click
@@ -775,8 +792,7 @@ class NetworkGameUI:
 
     def split_plan(self, plan: RoutePlan) -> None:
         """Copy a route and share its pigeons with the copy, ready to drag somewhere else."""
-        colour = ROUTE_COLOURS[self.next_colour % len(ROUTE_COLOURS)]
-        self.next_colour += 1
+        colour = self._free_colour()
         twin = RoutePlan(list(plan.nodes), max(1, plan.count // 2), colour,
                          None if plan.ack_route is None else list(plan.ack_route))
         plan.count = max(1, plan.count - twin.count)
@@ -1033,6 +1049,20 @@ class NetworkGameUI:
                 if r["split"].collidepoint(event.pos):
                     self.split_plan(plan)
                     return
+                if "ack_row" in r:
+                    if r["ack_remove"].collidepoint(event.pos):
+                        moved = self._apply_route_change(plan, "back", plan.nodes[::-1])
+                        self.status_message = (f"Route {self.plans.index(plan) + 1}'s ACKs come back the same way again"
+                                               + (f" ({moved} switched over)." if moved else "."))
+                        return
+                    if r["ack_redraw"].collidepoint(event.pos):
+                        self.edit_way_back(plan)
+                        return
+                    if r["ack_row"].collidepoint(event.pos):
+                        self.selected_plan = plan
+                        self.status_message = (f"Route {self.plans.index(plan) + 1} ACKs: drag their line on the map "
+                                               "onto someone to reroute just the ACKs.")
+                        return
                 if r["back"].collidepoint(event.pos):
                     self.edit_way_back(plan)
                     return
@@ -2158,29 +2188,66 @@ class NetworkGameUI:
             self._draw_airwave_pulses(surface, (ux, uy), (vx, vy), (218, 242, 255), fast=False)
 
     def _draw_plan_lanes(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
-        """Saved routes as coloured lanes (out = solid, a different way back = dashed).
-        The route under the mouse / selected / being dragged is drawn fat with an outline."""
-        focus = {self.selected_plan}
+        """Saved routes as thick outlined lanes, each with its ACK route beside it: a thinner
+        lane in the same colour with chevrons pointing the way the ACKs fly (shown even when
+        the ACKs come back the same way). The lane under the mouse / selected / being
+        dragged is drawn fatter."""
+        focus = {(self.selected_plan, "out"), (self.selected_plan, "back")}
         if self.hover_lane:
-            focus.add(self.hover_lane[0])
+            focus.add(self.hover_lane[:2])
         if self.drag:
-            focus.add(self.drag["plan"])
+            focus.add((self.drag["plan"], self.drag["leg"]))
         segs = self._lane_segments(viewport)
         for loud in (False, True):  # focused routes on top
             for plan, leg, i, p0, p1 in segs:
-                if (plan in focus) != loud:
+                if ((plan, leg) in focus) != loud:
                     continue
-                if leg == "out":
-                    if loud:
-                        pygame.draw.line(surface, OUTLINE, p0, p1, 9)
-                        pygame.draw.line(surface, plan.colour, p0, p1, 6)
-                    else:
-                        pygame.draw.line(surface, plan.colour, p0, p1, 3)
-                else:
-                    if loud:
-                        pygame.draw.line(surface, OUTLINE, p0, p1, 7)
-                    draw_dashed_line(surface, plan.colour, p0, p1, 5 if loud else 3, offset=self.elapsed * 20)
+                w = self._lane_width.get((plan, leg, i), LANE_W) + (LANE_FOCUS_EXTRA if loud else 0)
+                colour = self.lane_colour(plan, leg)
+                pygame.draw.line(surface, OUTLINE, p0, p1, w + 4)
+                pygame.draw.line(surface, colour, p0, p1, w)
+                if loud:  # light centre stripe marks the focused route
+                    pygame.draw.line(surface, lerp_colour(colour, (255, 255, 255), 0.6), p0, p1, 3)
+                if leg == "back":
+                    self._draw_chevrons(surface, p0, p1, w)
 
+    def _draw_chevrons(self, surface: pygame.Surface, p0, p1, w: int) -> None:
+        """Little arrowheads marching along an ACK route, pointing the way ACKs fly."""
+        length = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        if length < 70:
+            return
+        ux, uy = (p1[0] - p0[0]) / length, (p1[1] - p0[1]) / length
+        px, py = -uy, ux
+        size = max(2.5, w * 0.55)          # shrinks with the lane on a busy line
+        spacing = 44 if w >= 8 else 34
+        thick = w >= 8                       # thin lanes: one dark stroke, no white core
+        d = 34 + (self.elapsed * 16) % spacing
+        while d < length - 30:
+            cx, cy = p0[0] + ux * d, p0[1] + uy * d
+            pts = [(cx + ux * size, cy + uy * size),
+                   (cx - ux * size + px * size, cy - uy * size + py * size),
+                   (cx - ux * size - px * size, cy - uy * size - py * size)]
+            chevron = [pts[1], pts[0], pts[2]]
+            if thick:
+                pygame.draw.lines(surface, OUTLINE, False, chevron, 4)
+                pygame.draw.lines(surface, (255, 255, 255), False, chevron, 2)
+            else:
+                pygame.draw.lines(surface, OUTLINE, False, chevron, 2)
+            d += spacing
+
+    def _free_colour(self) -> tuple[int, int, int]:
+        """A route colour no route or ACK route is using (cycling once they're all taken)."""
+        used = {p.colour for p in self.plans}
+        for _ in range(len(ROUTE_COLOURS)):
+            colour = ROUTE_COLOURS[self.next_colour % len(ROUTE_COLOURS)]
+            self.next_colour += 1
+            if colour not in used:
+                return colour
+        return ROUTE_COLOURS[self.next_colour % len(ROUTE_COLOURS)]
+
+    def lane_colour(self, plan: RoutePlan, leg: str) -> tuple[int, int, int]:
+        """ACK lanes share their sender's colour; their arrows and thinner line set them apart."""
+        return plan.colour
     def _draw_drag(self, surface: pygame.Surface, vp: pygame.Rect, under: bool) -> None:
         """Rubber band while dragging a route line, previewing the reroute. Drawn in two
         layers: the preview path under the people (`under`), labels and cursor on top."""
@@ -2238,7 +2305,9 @@ class NetworkGameUI:
             n = self.hover_cat.cat_ticks
             tip = f"Cat! Snatches a pigeon a tick for {n} more tick{'s' if n != 1 else ''}"
         elif self.hover_lane is not None:
-            tip = f"Drag Route {self.plans.index(self.hover_lane[0]) + 1} onto someone to send it that way"
+            n = self.plans.index(self.hover_lane[0]) + 1
+            tip = (f"Drag Route {n}'s ACK route onto someone to send its ACKs that way"
+                   if self.hover_lane[1] == "back" else f"Drag Route {n} onto someone to send it that way")
         else:
             return
         txt = self.font_small.render(tip, True, OUTLINE)
@@ -2256,7 +2325,7 @@ class NetworkGameUI:
             ax, ay = self.node_pos(a, viewport)
             bx, by = self.node_pos(b, viewport)
             length = math.hypot(bx - ax, by - ay) or 1.0
-            nx, ny = -(by - ay) / length * 11, (bx - ax) / length * 11
+            nx, ny = -(by - ay) / length * BACK_OFFSET, (bx - ax) / length * BACK_OFFSET
             pygame.draw.line(surface, OUTLINE, (ax + nx, ay + ny), (bx + nx, by + ny), 7)
             draw_dashed_line(surface, BACK_COLOUR, (ax + nx, ay + ny), (bx + nx, by + ny), 4,
                              dash=12, gap=6, offset=self.elapsed * 40)
@@ -2719,7 +2788,7 @@ class NetworkGameUI:
         rows = self.plan_rows(rect)
         for i, (plan, r) in enumerate(rows):
             row = r["row"]
-            focused = plan is self.selected_plan or (self.hover_lane and self.hover_lane[0] is plan)
+            focused = plan is self.selected_plan or (self.hover_lane and self.hover_lane[:2] == (plan, "out"))
             pygame.draw.rect(surface, (34, 52, 80) if focused else PANEL_INNER, row, border_radius=8)
             editing = plan is self.editing_plan
             pygame.draw.rect(surface, BACK_COLOUR if editing else plan.colour, row,
@@ -2742,10 +2811,16 @@ class NetworkGameUI:
             surface.blit(self.font_small.render("→ " + plan.label, True, TEXT_MUTED), (row.x + 12, row.y + 25))
             back = r["back"]
             hover = back.collidepoint(mouse)
-            back_txt = "← " + plan.back_label + ("   (click to change)" if hover else "")
-            col = BACK_COLOUR if (hover or editing) else (plan.colour if plan.ack_route else TEXT_DIM)
+            if plan.ack_route:
+                back_txt = "← ACKs fly their own route (below)"
+                col = BACK_COLOUR if editing else TEXT_DIM
+            else:
+                back_txt = "← " + plan.back_label + ("   (click to give ACKs their own route)" if hover else "")
+                col = BACK_COLOUR if (hover or editing) else TEXT_DIM
             surface.blit(self.font_small.render(back_txt, True, col), (row.x + 12, row.y + 41))
             surface.set_clip(old_clip)
+            if "ack_row" in r:
+                self._draw_ack_row(surface, plan, i, r, mouse)
             for key, text in (("split", "Split"), ("minus", "-"), ("plus", "+"), ("remove", "x")):
                 b = r[key]
                 accent = ACCENT_RED if key == "remove" else plan.colour
@@ -2757,7 +2832,7 @@ class NetworkGameUI:
             surface.blit(count, count.get_rect(center=r["count"].center))
 
         if rows:
-            y = rows[-1][1]["row"].bottom + 6
+            y = rows[-1][1]["bottom"].bottom + 6
         else:
             y = self._draw_wrapped_text(surface, "No routes yet. Click HQ on the map for the quickest route, or click people to go via them.",
                                         self.font_small, TEXT_MUTED, x, y + 2, w) + 4
@@ -2784,6 +2859,28 @@ class NetworkGameUI:
                 "Space send  ·  Enter step  ·  H help",
             )):
                 surface.blit(self.font_small.render(line, True, TEXT_DIM), (x, footer_y + i * 18))
+
+    def _draw_ack_row(self, surface, plan: RoutePlan, i: int, r: dict, mouse) -> None:
+        """A route's own ACK route, shown as a route row of its own under its sender."""
+        row, colour = r["ack_row"], plan.colour
+        focused = (self.hover_lane and self.hover_lane[:2] == (plan, "back")) or plan is self.selected_plan
+        pygame.draw.rect(surface, (34, 52, 80) if focused else PANEL_INNER, row, border_radius=8)
+        pygame.draw.rect(surface, colour, row, width=3 if focused else 2, border_radius=8)
+        pygame.draw.rect(surface, colour, (row.x, row.y, 6, row.h), border_radius=3)
+        # little elbow joining it to its sender's row
+        pygame.draw.lines(surface, colour, False, [(row.x - 8, row.y - 6), (row.x - 8, row.centery), (row.x, row.centery)], 2)
+        title = self.font_heading.render(f"Route {i + 1} ACKs", True, colour)
+        surface.blit(title, (row.x + 12, row.y + 4))
+        old_clip = surface.get_clip()
+        surface.set_clip(pygame.Rect(row.x + 10, row.y, row.w - 16, row.h))
+        surface.blit(self.font_small.render("← " + plan.back_label, True, TEXT_MUTED), (row.x + 12, row.y + 24))
+        surface.set_clip(old_clip)
+        for key, text, accent in (("ack_redraw", "Redraw", colour), ("ack_remove", "x", ACCENT_RED)):
+            b = r[key]
+            pygame.draw.rect(surface, (42, 60, 88) if b.collidepoint(mouse) else (26, 40, 62), b, border_radius=5)
+            pygame.draw.rect(surface, accent, b, width=2, border_radius=5)
+            t = (self.font_badge if key == "ack_redraw" else self.font_heading).render(text, True, TEXT_PRIMARY)
+            surface.blit(t, t.get_rect(center=b.center))
 
     def _draw_draft_card(self, surface, x: int, y: int, w: int, mouse) -> int:
         """The route being drawn, with Same way back / Cancel while on the way home."""
