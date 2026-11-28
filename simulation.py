@@ -12,7 +12,8 @@ Flow of a game:
   3. Each `step()`:
        a. reboots requested last tick are attempted (they only sometimes work,
           see `reboot_chances`); healthy people may crash (they stay down
-          until the player calls `reboot(node)` and it succeeds),
+          until the player calls `reboot(node)` and it succeeds; they keep the
+          pigeons they hold, which carry on once they're back up),
        b. packets on edges arrive. A cat sitting on a link snatches up to
           `cat_appetite` of the pigeons crossing it; pigeons reaching a person
           who is down are lost too,
@@ -21,7 +22,8 @@ Flow of a game:
           per-tick capacity; the rest wait,
        e. cats turn up on some cat-free links (each link's `fail_chance`) and
           stay for `cat_stay` ticks. They appear at the END of the tick, so the
-          player sees them before they start hunting.
+          player sees them before they start hunting. A cat never lands where
+          it would leave no cat-free path from source to destination.
   4. When a data packet reaches the destination, an ack for that packet
      number is sent along its ack route, using exactly the same rules.
   5. The level is complete when every packet has been acked.
@@ -208,8 +210,8 @@ class Simulation:
         """Request a reboot, attempted on the next tick. Each attempt during an
         outage is more likely to work (`reboot_chances`); if it fails the person
         stays down and must be rebooted again. Rebooting a healthy person takes
-        them down now and drops what they hold. Returns False if a reboot is
-        already pending."""
+        them down now: they keep what they hold, but arrivals until they're back
+        are lost. Returns False if a reboot is already pending."""
         if node.reboot_pending:
             return False
         for packet in node.request_reboot():
@@ -274,10 +276,31 @@ class Simulation:
             if not node.is_down:
                 self._send_outbox(node)
 
-        # e. new cats turn up (visible now, hunting from next tick)
-        for edge in self.graph.edges:
+        # e. new cats turn up (visible now, hunting from next tick). A cat never
+        #    lands where it would leave no cat-free way between source and dest,
+        #    so there is always a route the player can switch to.
+        edges = list(self.graph.edges)
+        random.shuffle(edges)  # no line is always first in line for a cat
+        for edge in edges:
             if edge.maybe_spawn_cat(self.cat_stay):
-                self.new_cats.append(edge)
+                if self._cat_free_path_exists():
+                    self.new_cats.append(edge)
+                else:
+                    edge.cat_ticks = 0  # shooed away: it would have cut everyone off
+
+    def _cat_free_path_exists(self) -> bool:
+        """Is there a path from source to dest that crosses no cat?"""
+        seen, frontier = {self.source}, [self.source]
+        while frontier:
+            node = frontier.pop()
+            if node is self.dest:
+                return True
+            for edge in node.edges:
+                nxt = edge.other(node)
+                if not edge.has_cat and nxt not in seen:
+                    seen.add(nxt)
+                    frontier.append(nxt)
+        return False
 
     def _finished_processing(self, node: Node, packet: Packet) -> None:
         trip = self.trips[packet]

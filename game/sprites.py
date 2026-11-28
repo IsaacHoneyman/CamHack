@@ -375,9 +375,9 @@ class CartoonSpriteBank:
         w, h = 96, 80
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
 
-        body_col = (198, 244, 218) if is_ack else (196, 208, 224)
-        chest_col = (232, 252, 240) if is_ack else (234, 240, 248)
-        wing_col = (122, 222, 168) if is_ack else (154, 170, 194)
+        body_col = (120, 226, 156) if is_ack else (196, 208, 224)
+        chest_col = (196, 248, 214) if is_ack else (234, 240, 248)
+        wing_col = (56, 186, 108) if is_ack else (154, 170, 194)
         neck_col = (74, 214, 138) if is_ack else (84, 196, 172)
         neck_col2 = (164, 242, 196) if is_ack else (164, 128, 224)
 

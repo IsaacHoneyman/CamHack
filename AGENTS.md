@@ -35,7 +35,9 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Cats (link failure):** at the END of each tick, every cat-free line has `fail_chance` of a cat
   turning up. The cat sits on the line for `cat_stay` ticks (2-3) and, each tick, snatches up to
   `cat_appetite` (1) of the pigeons arriving over it, then leaves. Cats are **visible**, and
-  appear before they start hunting, so the player can route around them.
+  appear before they start hunting, so the player can route around them. A cat never turns up
+  where it would leave **no cat-free path** from source to destination, so there is always a way
+  through.
 - **People (nodes)** have a `process_rate` in packets per tick (can be decimal, e.g. 0.5).
   A person takes their whole inbox as one batch and passes **nothing** on until the entire batch
   is processed. Packets arriving mid-batch wait for the next batch.
@@ -56,12 +58,12 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - Lost packets are never announced; the player infers them from missing acks. `ack_timeout` is
   only a display hint for when an unacked packet counts as overdue.
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
-  crashed person loses everything they hold, drops anything that arrives, and **stays down until
-  the player reboots them**. `Simulation.reboot(node)` queues an attempt for the **next tick**,
+  crashed person **keeps the pigeons they hold** (frozen, resumed after a successful reboot),
+  drops anything that arrives while down, and **stays down until the player reboots them**. `Simulation.reboot(node)` queues an attempt for the **next tick**,
   which only sometimes works. The chance rises with each attempt during the same outage:
   75% / 90% / 100% (placeholders, `reboot_chances` in `levels.py`). If it fails the person
   stays down and must be rebooted again. Rebooting a healthy person takes them down immediately
-  and drops what they hold, so guessing wrong costs you.
+  (they keep what they hold, but lose arrivals until they're back up), so guessing wrong costs you.
   Crashed people look identical to healthy ones in the UI (D key = debug reveal for development).
 
 ## UI (decided)

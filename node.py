@@ -18,8 +18,9 @@ class Node:
     outbox to be sent along edges. Packets that arrive mid-batch wait for the
     next batch.
 
-    A crashed person stays down (losing everything they held, and anything
-    that arrives) until the player reboots them. A reboot is attempted on the
+    A crashed person stays down until the player reboots them. What they held
+    is kept and resumes after the reboot; anything arriving while they're down
+    is lost. A reboot is attempted on the
     next tick and only sometimes works (see Simulation.reboot_chances).
     """
 
@@ -86,21 +87,19 @@ class Node:
         return []
 
     def crash(self) -> list[Packet]:
-        """Go down. Returns every packet that was being held (all lost)."""
+        """Go down. Pigeons already held stay put (frozen, batch progress kept)
+        and carry on once the person is back up; only pigeons that *arrive*
+        while they're down are lost. Returns the packets lost by crashing:
+        none, but callers still treat the result as losses."""
         self.is_down = True
-        dropped = self.current_packets
         self.stuck_frac = self.progress / len(self.processing) if self.processing else 0.0
-        self.stuck_count = len(dropped)
-        self.inbox.clear()
-        self.processing = []
-        self.outbox.clear()
-        self.progress = 0.0
-        return dropped
+        self.stuck_count = len(self.current_packets)
+        return []
 
     def request_reboot(self) -> list[Packet]:
         """Queue a reboot for next tick. Rebooting a healthy person restarts
-        them too (they go down now), losing whatever they hold. Returns the
-        packets lost."""
+        them too (they go down now): they keep what they hold, but anything
+        arriving before they're back up is lost. Returns the packets lost (none)."""
         dropped = [] if self.is_down else self.crash()
         self.reboot_pending = True
         return dropped

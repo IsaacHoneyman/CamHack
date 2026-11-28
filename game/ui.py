@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import random
+from pathlib import Path
 
 import pygame
 
@@ -47,6 +48,12 @@ PIGEON_FLIGHT_SECONDS = 0.45   # flight animation after each step
 CAT_LEAP_SECONDS = 0.35        # cat jumping onto / off a line
 POUNCE_SECONDS = 0.8           # cat leaping at a pigeon and back
 POPUP_SECONDS = 1.3
+
+EGG_IMAGE = Path(__file__).resolve().parent.parent / "image.png"
+EGG_CODE = "sigeonpex"
+LOVE_SECONDS = 10.0
+HEART_PINK = (255, 132, 182)
+HEART_RED = (238, 72, 110)
 INTRO_SECONDS = 3.2            # level title banner
 
 # Each saved route gets its own colour on the map, in the panel and on its pigeons.
@@ -121,6 +128,19 @@ def draw_star(surface: pygame.Surface, centre: tuple[float, float], r: float,
         pts.append((cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
     pygame.draw.polygon(surface, fill, pts)
     pygame.draw.polygon(surface, outline, pts, 3)
+
+
+def draw_heart(surface: pygame.Surface, colour, centre: tuple[float, float], size: float) -> None:
+    """A cartoon heart with an outline; `size` is roughly its half-width."""
+    x, y = centre
+    for col, grow in ((OUTLINE, 2), (colour, 0)):
+        r = size * 0.5 + grow
+        pygame.draw.circle(surface, col, (x - size * 0.48, y - size * 0.2), r)
+        pygame.draw.circle(surface, col, (x + size * 0.48, y - size * 0.2), r)
+        pygame.draw.polygon(surface, col, [(x - size - grow, y + size * 0.05),
+                                           (x + size + grow, y + size * 0.05),
+                                           (x, y + size * 1.15 + grow * 1.5)])
+    pygame.draw.circle(surface, (255, 235, 245), (x - size * 0.55, y - size * 0.35), max(1, size * 0.15))
 
 
 def draw_dashed_line(surface, colour, a, b, width=2, dash=10, gap=7, offset=0.0) -> None:
@@ -213,6 +233,8 @@ class NetworkGameUI:
         self.debug = False
         self.show_help = True  # how-to-play card on first launch
         self._sea_cache: tuple | None = None
+        self._park_cache: tuple | None = None
+        self._backdrop_cache: tuple | None = None  # beach / storm levels
         self.reset_level(0)
 
     # ------------------------------------------------------------------ state
@@ -248,6 +270,15 @@ class NetworkGameUI:
         self.cat_exits: list[dict] = []
         self.popups: list[dict] = []
         self.particles: list[dict] = []
+        self.egg_buffer = ""       # letters typed towards the easter egg code
+        self.love_until = -1.0     # sigeon pex mode is on while elapsed < this
+        self.hearts: list[dict] = []
+        self._egg_card: tuple | None = None  # (viewport height, polaroid surface)
+        self._tag_cache: dict[tuple, pygame.Surface] = {}  # pigeon number tags
+        self._splice_cache: dict[tuple, list[Node] | None] = {}  # reroute previews
+        self._bubble_btns: list[tuple[pygame.Rect, Node]] = []  # Reboot buttons drawn this frame
+        self._cursor: int | None = None    # system cursor we last set
+        self._cursor_set_at = -99.0
         self.confetti: list[dict] = []
         self.ack_flash: dict[int, float] = {}
         self.shake = 0.0
@@ -526,25 +557,77 @@ class NetworkGameUI:
         return {e for e in self.level.graph.edges if e.has_cat}
 
     def _splice(self, path: list[Node], i: int, via: Node) -> list[Node] | None:
-        """Bend hop i of `path` so it goes through `via`, rejoining the path ASAP."""
-        prefix, suffix = path[: i + 1], path[i + 1:]
-        if via in prefix:
-            return None
-        for avoid in (self._cat_edges(), set()):
-            if via in suffix:  # dragged onto a later stop: a shortcut
-                sub = self._bfs(path[i], {via}, set(prefix[:-1]) | (set(suffix) - {via}), avoid)
+        """A new version of `path` that goes through `via`, for dragging hop i onto them.
+
+        Keeps as much of the old route as it can: bends at hop i if possible, else at
+        an earlier hop, else takes the shortest simple path start -> via -> end.
+        Cat-free lines are preferred. Returns `path` unchanged if it already visits
+        `via` at/before the dragged hop, None if no simple path through `via` exists.
+        Cached (the drag preview asks every frame)."""
+        cats = self._cat_edges()
+        key = (tuple(path), i, via, frozenset(cats))
+        if key not in self._splice_cache:
+            if len(self._splice_cache) > 256:
+                self._splice_cache.clear()
+            result = None
+            for avoid in (cats, set()) if cats else (set(),):
+                result = self._splice_avoiding(path, i, via, avoid)
+                if result is not None:
+                    break
+            self._splice_cache[key] = result
+        return self._splice_cache[key]
+
+    def _splice_avoiding(self, path: list[Node], i: int, via: Node, avoid: set) -> list[Node] | None:
+        on_path = set(path)
+        if via in on_path:
+            j = path.index(via)
+            if j <= i + 1:
+                return path  # already goes via them
+            # Dragged onto a later stop: a shortcut from hop i (or earlier) straight there.
+            for k in range(i, -1, -1):
+                sub = self._bfs(path[k], {via}, on_path - {path[k], via}, avoid)
                 if sub:
-                    return prefix + sub[1:] + path[path.index(via) + 1:]
-                continue
-            sub1 = self._bfs(path[i], {via}, set(prefix[:-1]) | set(suffix), avoid)
+                    return path[:k] + sub + path[j + 1:]
+            return self._through(path[0], via, path[-1], avoid)
+        # Bend out at hop k (latest first), visit `via`, rejoin the old route after k.
+        for k in range(i, -1, -1):
+            prefix = path[: k + 1]
+            sub1 = self._bfs(path[k], {via}, on_path - {path[k]}, avoid)
             if not sub1:
                 continue
-            sub2 = self._bfs(via, set(suffix), (set(prefix) | set(sub1)) - {via}, avoid)
+            sub2 = self._bfs(via, set(path[k + 1:]), (set(prefix) | set(sub1)) - {via}, avoid)
             if not sub2:
                 continue
-            k = path.index(sub2[-1])
-            return prefix + sub1[1:] + sub2[1:] + path[k + 1:]
-        return None
+            j = path.index(sub2[-1])
+            return prefix + sub1[1:] + sub2[1:] + path[j + 1:]
+        return self._through(path[0], via, path[-1], avoid)
+
+    @staticmethod
+    def _through(start: Node, via: Node, end: Node, avoid_edges: set) -> list[Node] | None:
+        """Shortest simple path start -> ... -> via -> ... -> end (exhaustive; maps are small)."""
+        best: list[Node] | None = None
+
+        def dfs(path: list[Node], seen: set, visited_via: bool) -> None:
+            nonlocal best
+            if best is not None and len(path) >= len(best):
+                return
+            u = path[-1]
+            if u is end:
+                if visited_via:
+                    best = list(path)
+                return
+            for e in u.edges:
+                v = e.other(u)
+                if v in seen or e in avoid_edges:
+                    continue
+                seen.add(v)
+                path.append(v)
+                dfs(path, seen, visited_via or v is via)
+                path.pop()
+                seen.discard(v)
+
+        dfs([start], {start}, start is via)
+        return best
 
     def _apply_route_change(self, plan: RoutePlan, leg: str, new: list[Node]) -> int:
         """Swap in a new out/back path for `plan` and move pigeons that can still take it."""
@@ -690,7 +773,7 @@ class NetworkGameUI:
             self._popup("REBOOTING...", ACCENT_AMBER, ("node", node))
             self.status_message = (
                 f"Power-cycling {node.name}: we'll know next tick. "
-                "(If they were fine, they're offline now!)"
+                "They keep their pigeons, but anything arriving meanwhile is lost."
             )
         else:
             self.status_message = f"{node.name} is already rebooting."
@@ -886,6 +969,10 @@ class NetworkGameUI:
                 if self._reboot_target is not None:
                     self.reboot(self._reboot_target)
                 return
+            for btn, target in self._bubble_btns:
+                if btn.collidepoint(event.pos):
+                    self.reboot(target)
+                    return
             if self._handle_packet_chip_click(event.pos, inspector):
                 return
             node, edge = self.hit_test(event.pos, viewport)
@@ -920,6 +1007,8 @@ class NetworkGameUI:
 
         elif event.type == pygame.KEYDOWN:
             key = event.key
+            if self._egg_key(event, viewport):
+                return
             if key in (pygame.K_h, pygame.K_SLASH, pygame.K_QUESTION):
                 self.show_help = True
             elif key == pygame.K_m:
@@ -1005,6 +1094,104 @@ class NetworkGameUI:
                 "size": random.uniform(3, 6) if sparkle else random.uniform(7, 12),
             })
 
+    # ---- easter egg: type "sigeon pex"
+
+    def _egg_key(self, event: pygame.event.Event, viewport: pygame.Rect) -> bool:
+        """Track typing towards EGG_CODE. Returns True to swallow the key, so the
+        tail of the phrase (n, space, p) doesn't also trigger its normal action."""
+        ch = (event.unicode or "").lower()
+        if ch == " " and self.egg_buffer == "sigeon":
+            return True
+        if not ch.isalpha():
+            self.egg_buffer = ""
+            return False
+        buf = self.egg_buffer + ch
+        while buf and not EGG_CODE.startswith(buf):
+            buf = buf[1:]
+        self.egg_buffer = buf
+        if buf == EGG_CODE:
+            self.egg_buffer = ""
+            self._sigeon_pex(viewport)
+            return True
+        return len(buf) >= 6
+
+    def _sigeon_pex(self, viewport: pygame.Rect) -> None:
+        self.love_until = self.elapsed + LOVE_SECONDS
+        if self._egg_polaroid(viewport.h) is None:  # no image.png: fall back to a popup
+            self._popup("SIGEON PEX", HEART_PINK, ("pt", viewport.center), big=True, dur=3.0)
+        self.status_message = "Sigeon pex! Love is in the airwaves."
+        self.sfx.play("win")
+        for node in self.level.graph.nodes.values():
+            x, y = self.node_pos(node, viewport)
+            for _ in range(6):
+                self._spawn_heart(x + random.uniform(-20, 20), y - 20)
+
+    def _spawn_heart(self, x: float, y: float) -> None:
+        self.hearts.append({
+            "x": x, "y": y, "start": self.elapsed, "life": random.uniform(1.4, 2.4),
+            "vx": random.uniform(-18, 18), "vy": random.uniform(-70, -40),
+            "size": random.uniform(7, 13), "phase": random.uniform(0, 6.3),
+            "colour": random.choice([HEART_PINK, HEART_RED, (255, 196, 220)]),
+        })
+
+    def _egg_polaroid(self, vp_h: int) -> pygame.Surface | None:
+        """image.png framed as a polaroid captioned SIGEON PEX, sized to the map."""
+        if self._egg_card is not None and self._egg_card[0] == vp_h:
+            return self._egg_card[1]
+        try:
+            photo = pygame.image.load(str(EGG_IMAGE)).convert()
+        except (pygame.error, FileNotFoundError):
+            self._egg_card = (vp_h, None)
+            return None
+        ph = int(vp_h * 0.55)
+        pw = int(photo.get_width() * ph / photo.get_height())
+        photo = pygame.transform.smoothscale(photo, (pw, ph))
+        border, caption_h = 14, 54
+        card = pygame.Surface((pw + border * 2, ph + border + caption_h), pygame.SRCALPHA)
+        pygame.draw.rect(card, (252, 248, 240), card.get_rect(), border_radius=6)
+        pygame.draw.rect(card, OUTLINE, card.get_rect(), width=3, border_radius=6)
+        card.blit(photo, (border, border))
+        pygame.draw.rect(card, OUTLINE, (border - 1, border - 1, pw + 2, ph + 2), width=2)
+        text = self.font_title.render("SIGEON PEX", True, HEART_RED)
+        tx = card.get_width() // 2 - text.get_width() // 2 - 14
+        ty = border + ph + caption_h // 2 - text.get_height() // 2
+        card.blit(text, (tx, ty))
+        draw_heart(card, HEART_PINK, (tx + text.get_width() + 18, ty + text.get_height() / 2 - 2), 9)
+        self._egg_card = (vp_h, card)
+        return card
+
+    def _draw_egg_image(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
+        left = self.love_until - self.elapsed
+        if left <= 0:
+            return
+        card = self._egg_polaroid(vp.h)
+        if card is None:
+            return
+        age = LOVE_SECONDS - left
+        scale = max(0.05, ease_out_back(min(1.0, age / 0.35)))
+        angle = math.sin(self.elapsed * 1.6) * 4
+        img = pygame.transform.rotozoom(card, angle, scale)
+        img.set_alpha(int(255 * min(1.0, left / 1.0)))
+        cx, cy = vp.centerx, vp.centery + math.sin(self.elapsed * 2.2) * 6
+        shadow = pygame.Surface(img.get_size(), pygame.SRCALPHA)
+        shadow.fill((0, 0, 0, int(70 * min(1.0, left))))
+        shadow.blit(img, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        surface.blit(shadow, shadow.get_rect(center=(cx + 8, cy + 10)))
+        surface.blit(img, img.get_rect(center=(cx, cy)))
+
+    def _draw_hearts(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
+        if self.elapsed < self.love_until and random.random() < 0.12:
+            nodes = list(self.level.graph.nodes.values())
+            x, y = self.node_pos(random.choice(nodes), vp)
+            self._spawn_heart(x + random.uniform(-24, 24), y - 24)
+        for h in self.hearts:
+            age = self.elapsed - h["start"]
+            x = h["x"] + h["vx"] * age + math.sin(self.elapsed * 3 + h["phase"]) * 6
+            y = h["y"] + h["vy"] * age
+            size = h["size"] * min(1.0, age * 5) * max(0.0, 1 - age / h["life"]) ** 0.5
+            if size > 1:
+                draw_heart(surface, h["colour"], (x, y), size)
+
     def _anchor_pos(self, anchor, vp: pygame.Rect) -> tuple[float, float]:
         kind, obj = anchor
         if kind == "node":
@@ -1022,6 +1209,7 @@ class NetworkGameUI:
         now = self.elapsed
         self.popups = [p for p in self.popups if now - p["start"] < p["dur"]]
         self.particles = [p for p in self.particles if now - p["start"] < p["life"]]
+        self.hearts = [h for h in self.hearts if now - h["start"] < h["life"]]
         self.pounces = [p for p in self.pounces if now - p["start"] < POUNCE_SECONDS]
         self.cat_exits = [c for c in self.cat_exits if now - c["start"] < CAT_LEAP_SECONDS]
         for c in self.confetti:
@@ -1039,6 +1227,7 @@ class NetworkGameUI:
         top_bar, viewport, inspector = self.layout_rects(*size)
         btns = self.buttons(top_bar, size)
         mouse_pos = pygame.mouse.get_pos()
+        self._bubble_btns = []
 
         self._draw_top_bar(surface, top_bar, btns, mouse_pos)
         self._draw_viewport(surface, viewport)
@@ -1049,6 +1238,24 @@ class NetworkGameUI:
             self._draw_game_over(surface, size, btns, mouse_pos)
         if self.show_help:
             self._draw_help(surface, size)
+        self._update_cursor(btns, mouse_pos)
+
+    def _update_cursor(self, btns: dict, mouse_pos: tuple[int, int]) -> None:
+        """Own the system pointer: a hand over anything clickable, the normal arrow
+        everywhere else. Re-applied every second so a pointer shape changed by the
+        OS/window system (e.g. while drawing a route) can never stay stuck."""
+        clickable = not self.show_help and (
+            any(b.enabled and b.rect.collidepoint(mouse_pos) for b in btns.values())
+            or any(r.collidepoint(mouse_pos) for r, _ in self._bubble_btns)
+            or (not self.over and (self.hovered_node or self.hover_cat or self.hover_lane
+                                   or self.drag is not None)))
+        want = pygame.SYSTEM_CURSOR_HAND if clickable else pygame.SYSTEM_CURSOR_ARROW
+        if want != self._cursor or self.elapsed - self._cursor_set_at > 1.0:
+            try:
+                pygame.mouse.set_cursor(want)
+            except pygame.error:
+                pass  # no cursor support (e.g. headless)
+            self._cursor, self._cursor_set_at = want, self.elapsed
 
     def _draw_top_bar(self, surface, rect, btns, mouse_pos) -> None:
         draw_cartoon_panel(surface, rect, bg=PANEL_BG, radius=12, shadow_offset=4)
@@ -1094,7 +1301,7 @@ class NetworkGameUI:
         old_clip = surface.get_clip()
         inner = viewport.inflate(-4, -4)
         surface.set_clip(inner)
-        self._draw_coastal_backdrop(surface, inner)
+        self._draw_level_backdrop(surface, inner)
 
         # Screen shake: everything on the map is drawn against a jiggled viewport
         s = self.shake
@@ -1129,11 +1336,372 @@ class NetworkGameUI:
         self._draw_drag(surface, vp, under=False)
         self._draw_hints(surface, vp)
         self._draw_particles(surface, vp)
+        self._draw_egg_image(surface, vp)
+        self._draw_hearts(surface, vp)
         self._draw_popups(surface, vp)
         self._draw_cursor_tip(surface, vp)
 
         surface.set_clip(old_clip)
         pygame.draw.rect(surface, OUTLINE, viewport, width=2, border_radius=14)
+
+    # ---- level backdrops: 1 = park, 2 = beach, 3 = storm (cycles for extra levels)
+
+    def _draw_level_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
+        theme = self.level_index % 3
+        if theme == 0:
+            self._draw_park_backdrop(surface, rect)
+            return
+        key = (rect.size, id(self.level), theme)
+        if self._backdrop_cache is None or self._backdrop_cache[0] != key:
+            render = self._render_beach if theme == 1 else self._render_storm
+            self._backdrop_cache = (key, *render(rect))
+        _, base, extra = self._backdrop_cache
+        surface.blit(base, rect.topleft)
+        if theme == 1:
+            self._animate_beach(surface, rect, extra)
+        else:
+            self._animate_storm(surface, rect, extra)
+
+    def _backdrop_clearance(self, rect: pygame.Rect):
+        """Distance from a local point to the nearest person (minus their footprint)
+        or link, so scenery can stay out of the way of the network."""
+        vp = rect.inflate(4, 4)
+        nodes = [(x - rect.x, y - rect.y)
+                 for x, y in (self.node_pos(n, vp) for n in self.level.graph.nodes.values())]
+        segs = []
+        for e in self.level.graph.edges:
+            ax, ay = self.node_pos(e.node_a, vp)
+            bx, by = self.node_pos(e.node_b, vp)
+            segs.append((ax - rect.x, ay - rect.y, bx - rect.x, by - rect.y))
+
+        def clearance(x: float, y: float) -> float:
+            d = min((math.hypot(x - nx, y - ny) - 40 for nx, ny in nodes), default=1e9)
+            for s in segs:
+                d = min(d, dist_point_to_segment(x, y, *s))
+            return d
+        return clearance
+
+    @staticmethod
+    def _scatter(rng: random.Random, w: int, h: int, count: int, radius, ok, tries: int = 600,
+                 y_min: float = 10) -> list[tuple[float, float, float]]:
+        """Up to `count` non-overlapping (x, y, r) spots where ok(x, y, r) holds."""
+        spots: list[tuple[float, float, float]] = []
+        for _ in range(tries):
+            if len(spots) >= count:
+                break
+            x, y, r = rng.uniform(10, w - 10), rng.uniform(y_min, h - 10), rng.uniform(*radius)
+            if ok(x, y, r) and all(math.hypot(x - sx, y - sy) > r + sr for sx, sy, sr in spots):
+                spots.append((x, y, r))
+        return spots
+
+    def _render_beach(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Level 2: a beach with the surging sea along the top."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"beach-{w}x{h}")
+        clearance = self._backdrop_clearance(rect)
+
+        top, bottom = (244, 222, 168), (228, 198, 138)
+        for y in range(h):
+            pygame.draw.line(surf, lerp_colour(top, bottom, y / max(1, h - 1)), (0, y), (w, y))
+        for _ in range(w * h // 220):  # sand grain
+            x, y = rng.uniform(0, w), rng.uniform(0, h)
+            surf.set_at((int(x), int(y)), (214, 184, 124) if rng.random() < 0.6 else (252, 236, 196))
+
+        # The sea, with a wavy shoreline; people sit at least ~110px below the top
+        shore = [(x, 58 + math.sin(x * 0.012) * 9 + math.sin(x * 0.031 + 1) * 5) for x in range(-10, w + 20, 10)]
+        pygame.draw.polygon(surf, (206, 178, 120), [(-10, 0), (w + 20, 0)] + [(x, y + 14) for x, y in shore[::-1]])
+        pygame.draw.polygon(surf, (52, 136, 190), [(-10, 0), (w + 20, 0)] + shore[::-1])
+        for y in range(0, 50, 2):
+            pygame.draw.line(surf, lerp_colour((40, 104, 160), (64, 156, 206), y / 50), (0, y), (w, y))
+        pygame.draw.polygon(surf, (64, 156, 206), [(-10, 48), (w + 20, 48)] + shore[::-1])
+
+        def ok(x, y, r):
+            return y > 110 and clearance(x, y) > r + 6
+
+        # Shells and starfish
+        for x, y, _ in self._scatter(rng, w, h, w * h // 9000, (4, 6), ok, y_min=100):
+            if rng.random() < 0.5:
+                pts = [(x + math.cos(a) * (7 if k % 2 == 0 else 3), y + math.sin(a) * (7 if k % 2 == 0 else 3))
+                       for k, a in enumerate(i * math.pi / 5 - math.pi / 2 for i in range(10))]
+                pygame.draw.polygon(surf, (236, 120, 90), pts)
+                pygame.draw.polygon(surf, OUTLINE, pts, 1)
+            else:
+                pygame.draw.ellipse(surf, (252, 232, 226), (x - 5, y - 4, 10, 8))
+                pygame.draw.ellipse(surf, OUTLINE, (x - 5, y - 4, 10, 8), 1)
+
+        # Beach umbrellas with towels
+        def ok_umbrella(x, y, r):
+            return ok(x, y, r) and clearance(x + r * 0.55, y - r * 0.9) > r + 4
+
+        for x, y, r in self._scatter(rng, w, h, max(4, w * h // 110000), (26, 32), ok_umbrella, y_min=120):
+            towel = pygame.Rect(x - r * 0.4, y - r * 0.1, r * 0.8, r * 1.3)
+            col = rng.choice([(236, 92, 104), (76, 170, 236), (252, 200, 74), (120, 200, 120)])
+            pygame.draw.rect(surf, OUTLINE, towel.inflate(4, 4), border_radius=4)
+            pygame.draw.rect(surf, col, towel, border_radius=3)
+            for k in range(1, 4):
+                yy = towel.y + towel.h * k / 4
+                pygame.draw.line(surf, (255, 255, 255), (towel.x + 2, yy), (towel.right - 3, yy), 2)
+            pygame.draw.line(surf, OUTLINE, (x + r * 0.55, y + r * 0.2), (x + r * 0.55, y - r * 0.9), 4)
+            pygame.draw.line(surf, (240, 240, 240), (x + r * 0.55, y + r * 0.2), (x + r * 0.55, y - r * 0.9), 2)
+            cx, cy = x + r * 0.55, y - r * 0.9
+            canopy = [(cx + math.cos(a) * r, cy + math.sin(a) * r * 0.55)
+                      for a in (math.pi + math.pi * k / 12 for k in range(13))]
+            stripe = rng.choice([(236, 92, 104), (76, 170, 236), (252, 200, 74)])
+            for k in range(12):
+                c = stripe if k % 2 == 0 else (255, 250, 240)
+                pygame.draw.polygon(surf, c, [(cx, cy), canopy[k], canopy[k + 1]])
+            pygame.draw.lines(surf, OUTLINE, False, canopy, 3)
+            pygame.draw.line(surf, OUTLINE, canopy[0], canopy[-1], 2)
+
+        # Palm trees, back to front
+        def ok_palm(x, y, r):  # trunk base and the canopy up top both stay clear
+            return ok(x, y, r) and clearance(x, y - r * 0.8) > r * 0.6 + 4 and clearance(x, y - r * 1.6) > r * 1.5
+
+        palms = self._scatter(rng, w, h, max(6, w * h // 60000), (26, 36), ok_palm, y_min=130)
+        for x, y, r in sorted(palms, key=lambda p: p[1]):
+            lean = rng.choice([-1, 1]) * rng.uniform(0.15, 0.4)
+            pygame.draw.ellipse(surf, (210, 178, 116), (x - r * 0.9, y - 4, r * 1.8, 12))
+            pts = [(x + lean * r * (k / 6) ** 1.5 * 1.6, y - r * 1.6 * k / 6) for k in range(7)]
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                pygame.draw.line(surf, OUTLINE, (ax, ay), (bx, by), 11)
+            for k, (ax, ay) in enumerate(pts):
+                pygame.draw.circle(surf, (168, 120, 72) if k % 2 else (190, 140, 88), (ax, ay), 4)
+            tx, ty = pts[-1]
+            for a in (-2.7, -2.1, -1.57, -1.0, -0.45, 0.4, 2.75):
+                ex, ey = tx + math.cos(a) * r * 1.2, ty + math.sin(a) * r * 0.75 + r * 0.25
+                mx, my = (tx + ex) / 2 - math.sin(a) * 6, (ty + ey) / 2 + math.cos(a) * 6 - 6
+                frond = [(tx, ty), (mx, my - 5), (ex, ey), (mx, my + 4)]
+                pygame.draw.polygon(surf, (52, 150, 72), frond)
+                pygame.draw.polygon(surf, OUTLINE, frond, 2)
+            for dx in (-4, 4):
+                pygame.draw.circle(surf, (120, 82, 46), (tx + dx, ty + 4), 4)
+                pygame.draw.circle(surf, OUTLINE, (tx + dx, ty + 4), 4, 1)
+        return surf, {"shore": shore}
+
+    def _animate_beach(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        lap = math.sin(self.elapsed * 1.4) * 5 + 4
+        foam = [(rect.x + x, rect.y + y + lap) for x, y in extra["shore"]]
+        pygame.draw.lines(surface, WAVE_FOAM, False, foam, 4)
+        pygame.draw.lines(surface, (150, 210, 236), False, [(x, y - 7) for x, y in foam], 2)
+        for k in range(14):  # glints on the water
+            x = rect.x + ((k * 137.5 + self.elapsed * 18) % (rect.w + 40)) - 20
+            y = rect.y + 10 + (k * 23) % 34
+            if math.sin(self.elapsed * 3 + k) > 0.3:
+                pygame.draw.line(surface, (220, 244, 255), (x, y), (x + 10, y), 2)
+
+    def _render_storm(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Level 3: a dark, rain-lashed town green with puddles, pines and street lamps."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"storm-{w}x{h}")
+        clearance = self._backdrop_clearance(rect)
+
+        top, bottom = (70, 96, 92), (48, 70, 70)
+        for y in range(h):
+            pygame.draw.line(surf, lerp_colour(top, bottom, y / max(1, h - 1)), (0, y), (w, y))
+        for _ in range(w * h // 500):  # dark tufts
+            x, y = rng.uniform(0, w), rng.uniform(0, h)
+            pygame.draw.line(surf, (56, 80, 76), (x, y), (x + rng.uniform(-2, 2), y - 4), 2)
+
+        def ok(x, y, r):
+            return clearance(x, y) > r + 6
+
+        puddles = []
+        for x, y, r in self._scatter(rng, w, h, max(6, w * h // 70000), (22, 46), ok):
+            pr = pygame.Rect(0, 0, r * 2.2, r * 0.9)
+            pr.center = (x, y)
+            pygame.draw.ellipse(surf, (40, 58, 62), pr.inflate(8, 6))
+            pygame.draw.ellipse(surf, (78, 108, 128), pr)
+            pygame.draw.ellipse(surf, (110, 140, 160), pr.inflate(-pr.w * 0.5, -pr.h * 0.6).move(-pr.w * 0.12, -pr.h * 0.12))
+            puddles.append(pr)
+
+        lamps = []
+        for x, y, r in self._scatter(rng, w, h, max(3, w * h // 220000), (16, 18), lambda x, y, r: ok(x, y, r + 12)):
+            glow = pygame.Surface((140, 140), pygame.SRCALPHA)
+            for k in range(6, 0, -1):
+                pygame.draw.circle(glow, (255, 220, 140, 14), (70, 70), k * 11)
+            surf.blit(glow, (x - 70, y - 62 - 70))
+            pygame.draw.ellipse(surf, (255, 226, 150), (x - 26, y - 6, 52, 14))
+            pygame.draw.rect(surf, OUTLINE, (x - 3, y - 60, 6, 62))
+            pygame.draw.rect(surf, OUTLINE, (x - 9, y - 72, 18, 16), border_radius=4)
+            pygame.draw.rect(surf, (255, 226, 140), (x - 6, y - 69, 12, 10), border_radius=3)
+            lamps.append((x, y))
+
+        def ok_pine(x, y, r):
+            return ok(x, y, r + 4) and clearance(x, y - r * 1.2) > r * 1.2 + 4
+
+        pines = self._scatter(rng, w, h, max(10, w * h // 40000), (18, 28), ok_pine)
+        for x, y, r in sorted(pines, key=lambda p: p[1]):
+            pygame.draw.ellipse(surf, (40, 58, 58), (x - r, y + r * 0.4, r * 2, r * 0.6))
+            pygame.draw.rect(surf, OUTLINE, (x - 4, y, 8, r * 0.7))
+            shade = rng.choice([(36, 96, 72), (30, 84, 66), (44, 106, 80)])
+            for k in range(3):
+                ty = y - k * r * 0.62
+                tw = r * (1.15 - k * 0.25)
+                tri = [(x - tw, ty + r * 0.2), (x + tw, ty + r * 0.2), (x, ty - r * 0.9)]
+                pygame.draw.polygon(surf, OUTLINE, [(px + (2 if px > x else -2 if px < x else 0), py + (2 if py > ty else -2)) for px, py in tri])
+                pygame.draw.polygon(surf, shade, tri)
+                pygame.draw.line(surf, lerp_colour(shade, (180, 220, 200), 0.35), tri[2], (x - tw * 0.5, ty), 2)
+
+        rain = [(rng.uniform(0, w), rng.uniform(0, h), rng.uniform(380, 520), rng.uniform(10, 18))
+                for _ in range(max(60, w * h // 9000))]
+        return surf, {"puddles": puddles, "rain": rain, "seed": rng.random() * 100}
+
+    def _animate_storm(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        t = self.elapsed
+        for k, pr in enumerate(extra["puddles"]):  # raindrop rings
+            phase = (t * 0.9 + k * 0.37) % 1.0
+            ring = pr.inflate(-pr.w * (1 - phase) * 0.8, -pr.h * (1 - phase) * 0.8).move(rect.topleft)
+            pygame.draw.ellipse(surface, lerp_colour((180, 210, 230), (90, 122, 142), phase), ring, 1)
+        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        for x0, y0, speed, length in extra["rain"]:
+            y = (y0 + t * speed) % (rect.h + 40) - 20
+            x = (x0 - t * speed * 0.25) % (rect.w + 40) - 20
+            pygame.draw.line(layer, (200, 222, 240, 120), (x, y), (x - length * 0.25, y - length), 1)
+        surface.blit(layer, rect.topleft)
+        # Lightning: a double flicker every ~9 seconds
+        cycle = (t + extra["seed"]) % 9.0
+        if cycle < 0.08 or 0.16 < cycle < 0.22:
+            flash = pygame.Surface(rect.size, pygame.SRCALPHA)
+            flash.fill((235, 240, 255, 70))
+            surface.blit(flash, rect.topleft)
+
+    def _draw_park_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
+        """A city park: striped lawn, gravel path, pond, trees. Static parts are cached
+        per level and viewport size; decorations keep clear of people and links."""
+        key = (rect.size, id(self.level))
+        if self._park_cache is None or self._park_cache[0] != key:
+            self._park_cache = (key, *self._render_park(rect))
+        _, park, pond = self._park_cache
+        surface.blit(park, rect.topleft)
+
+        # Animated ripples on the pond
+        if pond is not None:
+            px, py, pw, ph = pond
+            for i in range(2):
+                t = (self.elapsed * 0.35 + i * 0.5) % 1.0
+                rw, rh = pw * (0.2 + 0.6 * t), ph * (0.2 + 0.6 * t)
+                ripple = pygame.Rect(0, 0, rw, rh)
+                ripple.center = (rect.x + px, rect.y + py)
+                col = lerp_colour((200, 232, 250), (110, 178, 218), t)
+                pygame.draw.ellipse(surface, col, ripple, 2)
+
+    def _render_park(self, rect: pygame.Rect) -> tuple[pygame.Surface, tuple | None]:
+        w, h = rect.size
+        park = pygame.Surface((w, h))
+        rng = random.Random(f"park-{w}x{h}-{len(self.level.graph.nodes)}")
+
+        # Lawn: gradient plus diagonal mowing stripes
+        top, bottom = (126, 196, 100), (88, 160, 80)
+        for y in range(h):
+            pygame.draw.line(park, lerp_colour(top, bottom, y / max(1, h - 1)), (0, y), (w, y))
+        stripes = pygame.Surface((w, h), pygame.SRCALPHA)
+        band = 70
+        for i in range(-h // band - 2, w // band + 2, 2):
+            x0 = i * band
+            pygame.draw.polygon(stripes, (255, 255, 255, 18),
+                                [(x0, 0), (x0 + band, 0), (x0 + band - h * 0.4, h), (x0 - h * 0.4, h)])
+        park.blit(stripes, (0, 0))
+
+        # Where the people and links are (local coords), so decorations avoid them
+        vp = rect.inflate(4, 4)
+        nodes = [(x - rect.x, y - rect.y)
+                 for x, y in (self.node_pos(n, vp) for n in self.level.graph.nodes.values())]
+        segs = []
+        for e in self.level.graph.edges:
+            ax, ay = self.node_pos(e.node_a, vp)
+            bx, by = self.node_pos(e.node_b, vp)
+            segs.append((ax - rect.x, ay - rect.y, bx - rect.x, by - rect.y))
+
+        def clearance(x: float, y: float) -> float:
+            d = min((math.hypot(x - nx, y - ny) - 40 for nx, ny in nodes), default=1e9)
+            for s in segs:
+                d = min(d, dist_point_to_segment(x, y, *s))
+            return d
+
+        # Winding gravel path across the lawn
+        path_y = h * 0.78
+        pts = [(x, path_y + math.sin(x * 0.006 + 1.0) * h * 0.08 + math.sin(x * 0.017) * 10)
+               for x in range(-20, w + 30, 12)]
+        pygame.draw.lines(park, (150, 132, 98), False, pts, 46)
+        pygame.draw.lines(park, (222, 204, 160), False, pts, 38)
+        for _ in range(w // 6):
+            x, y = rng.choice(pts)
+            pygame.draw.circle(park, (196, 176, 134), (x + rng.uniform(-8, 8), y + rng.uniform(-14, 14)), 2)
+
+        # Pond in the clearest spot we can find
+        pond = None
+        pw, ph = min(220, w * 0.2), min(120, h * 0.14)
+        best = None
+        for _ in range(300):
+            x, y = rng.uniform(pw * 0.6, w - pw * 0.6), rng.uniform(ph * 0.8, h * 0.66)
+            c = min(clearance(x + dx * pw / 2, y + dy * ph / 2)
+                    for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)))
+            if best is None or c > best[0]:
+                best = (c, x, y)
+        if best and best[0] > 10:
+            _, x, y = best
+            pond = (x, y, pw, ph)
+            body = pygame.Rect(0, 0, pw, ph)
+            body.center = (x, y)
+            pygame.draw.ellipse(park, (70, 120, 70), body.inflate(16, 14))
+            pygame.draw.ellipse(park, (150, 140, 110), body.inflate(8, 8))
+            pygame.draw.ellipse(park, (84, 156, 204), body)
+            pygame.draw.ellipse(park, (120, 186, 226), body.inflate(-pw * 0.25, -ph * 0.35).move(-pw * 0.08, -ph * 0.08))
+            for _ in range(4):
+                lx = x + rng.uniform(-pw * 0.35, pw * 0.35)
+                ly = y + rng.uniform(-ph * 0.3, ph * 0.3)
+                pygame.draw.circle(park, (70, 150, 80), (lx, ly), 7)
+                pygame.draw.polygon(park, (84, 156, 204), [(lx, ly), (lx + 8, ly - 3), (lx + 8, ly + 3)])
+
+        def free(x: float, y: float, r: float) -> bool:
+            if clearance(x, y) < r:
+                return False
+            if pond and ((x - pond[0]) / (pond[2] / 2 + r)) ** 2 + ((y - pond[1]) / (pond[3] / 2 + r)) ** 2 < 1:
+                return False
+            return min(abs(y - py) for px, py in pts if abs(px - x) < 12) > 26 + r * 0.5
+
+        # Flower beds and bushes
+        for _ in range(w * h // 9000):
+            x, y = rng.uniform(0, w), rng.uniform(0, h)
+            if not free(x, y, 10):
+                continue
+            if rng.random() < 0.35:
+                for dx, dy, r in ((-8, 2, 10), (8, 2, 10), (0, -5, 11)):
+                    pygame.draw.circle(park, OUTLINE, (x + dx, y + dy), r + 2)
+                for dx, dy, r in ((-8, 2, 10), (8, 2, 10), (0, -5, 11)):
+                    pygame.draw.circle(park, (64, 140, 70), (x + dx, y + dy), r)
+                pygame.draw.circle(park, (96, 176, 92), (x - 2, y - 8), 4)
+            else:
+                col = rng.choice([(255, 236, 120), (255, 150, 190), (255, 255, 255), (190, 160, 255)])
+                for _ in range(5):
+                    fx, fy = x + rng.uniform(-10, 10), y + rng.uniform(-6, 6)
+                    pygame.draw.circle(park, col, (fx, fy), 3)
+                    pygame.draw.circle(park, (250, 200, 70), (fx, fy), 1)
+
+        # Trees, drawn back to front so lower ones overlap higher ones
+        trees = []
+        for _ in range(500):
+            if len(trees) >= max(8, w * h // 45000):
+                break
+            x, y = rng.uniform(10, w - 10), rng.uniform(10, h - 10)
+            r = rng.uniform(22, 34)
+            if free(x, y, r + 8) and all(math.hypot(x - tx, y - ty) > r + tr for tx, ty, tr in trees):
+                trees.append((x, y, r))
+        for x, y, r in sorted(trees, key=lambda t: t[1]):
+            pygame.draw.ellipse(park, (66, 128, 62), (x - r, y + r * 0.55, r * 2, r * 0.7))
+            pygame.draw.rect(park, OUTLINE, (x - 6, y, 12, r * 0.9), border_radius=3)
+            pygame.draw.rect(park, (130, 88, 56), (x - 4, y + 1, 8, r * 0.9 - 2), border_radius=2)
+            blobs = ((0, -r * 0.35, r), (-r * 0.55, 0, r * 0.7), (r * 0.55, 0, r * 0.7))
+            for dx, dy, br in blobs:
+                pygame.draw.circle(park, OUTLINE, (x + dx, y + dy), br + 2)
+            shade = rng.choice([(58, 138, 70), (70, 150, 66), (52, 124, 76)])
+            for dx, dy, br in blobs:
+                pygame.draw.circle(park, shade, (x + dx, y + dy), br)
+            pygame.draw.circle(park, lerp_colour(shade, (200, 240, 160), 0.35), (x - r * 0.3, y - r * 0.6), r * 0.35)
+
+        return park, pond
 
     def _draw_coastal_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         """Open sea between two coasts: You's beach on the left, HQ's on the right."""
@@ -1458,7 +2026,9 @@ class NetworkGameUI:
             pygame.draw.circle(surface, (248, 250, 255), (px, py), r)
             pygame.draw.circle(surface, OUTLINE, (px, py), r, 2)
         text_surf = self.font_badge.render(f"x{count}", True, OUTLINE)
-        bw, bh = max(64, text_surf.get_width() + 40), 34
+        relay = node is not self.level.source and node is not self.level.dest
+        btn_w = 58 if relay else 0
+        bw, bh = max(64, text_surf.get_width() + 40) + btn_w, 34
         bx = head_x + side * 20 if side == 1 else head_x + side * 20 - bw
         bubble = pygame.Rect(bx, head_y - 14 - bh, bw, bh)
         pygame.draw.rect(surface, PANEL_SHADOW, bubble.move(0, 3), border_radius=13)
@@ -1473,12 +2043,28 @@ class NetworkGameUI:
                                (int(spin_c[0] + math.cos(ang) * 7), int(spin_c[1] + math.sin(ang) * 7)),
                                2 if fade else 3)
         surface.blit(text_surf, text_surf.get_rect(midleft=(bubble.x + 28, bubble.y + 13)))
-        bar_bg = pygame.Rect(bubble.x + 8, bubble.bottom - 10, bubble.w - 16, 5)
+        bar_bg = pygame.Rect(bubble.x + 8, bubble.bottom - 10, bubble.w - 16 - btn_w, 5)
         pygame.draw.rect(surface, (214, 224, 238), bar_bg, border_radius=3)
         if frac > 0:
             pygame.draw.rect(surface, ACCENT_AMBER, pygame.Rect(bar_bg.x, bar_bg.y, max(3, int(bar_bg.w * frac)), bar_bg.h),
                              border_radius=3)
         pygame.draw.rect(surface, OUTLINE, bar_bg, width=1, border_radius=3)
+        if relay:
+            self._draw_bubble_reboot(surface, node, pygame.Rect(bubble.right - btn_w - 2, bubble.y + 5, btn_w - 4, bh - 10))
+
+    def _draw_bubble_reboot(self, surface, node: Node, btn: pygame.Rect) -> None:
+        """Small Reboot button on a person's buffering bubble (stuck or just busy -
+        the player can't tell). Shows '...' while a reboot is already queued."""
+        pending = node.reboot_pending
+        hover = not pending and btn.collidepoint(self.mouse)
+        fill = (214, 224, 238) if pending else (ACCENT_AMBER if hover else (255, 226, 150))
+        pygame.draw.rect(surface, OUTLINE, btn.move(0, 2), border_radius=7)
+        pygame.draw.rect(surface, fill, btn.move(0, 1 if hover else 0), border_radius=7)
+        pygame.draw.rect(surface, OUTLINE, btn.move(0, 1 if hover else 0), width=2, border_radius=7)
+        label = self.font_small.render("..." if pending else "Reboot", True, TEXT_DIM if pending else OUTLINE)
+        surface.blit(label, label.get_rect(center=btn.move(0, 1 if hover else 0).center))
+        if not pending:
+            self._bubble_btns.append((btn, node))
 
     def _draw_packet_pigeon(self, surface, viewport, edge: Edge, packet: Packet, dest: Node, index: int) -> None:
         start = edge.other(dest)
@@ -1495,12 +2081,40 @@ class NetworkGameUI:
         angle = -math.degrees(math.atan2(dy - sy, abs(dx - sx) + 1e-6)) * 0.35
         angle = max(-22.0, min(22.0, angle if facing_right else -angle))
         rotated = pygame.transform.rotozoom(sprite, angle, 1.0)
+        if is_ack:  # pulsing green halo so acks read as "coming home" at a glance
+            r = 21 + 2 * math.sin(self.elapsed * 6 + packet.number)
+            halo = pygame.Surface((64, 64), pygame.SRCALPHA)
+            pygame.draw.circle(halo, (255, 255, 255, 110), (32, 32), r)
+            pygame.draw.circle(halo, (*OUTLINE, 230), (32, 32), r + 1, 2)
+            pygame.draw.circle(halo, (*ACCENT_GREEN, 255), (32, 32), r - 1, 3)
+            surface.blit(halo, halo.get_rect(center=(int(px), int(py))))
         surface.blit(rotated, rotated.get_rect(center=(int(px), int(py) - 2)))
-        plan_col = self.plan_colour_for(packet)
-        if plan_col is not None:
-            badge_pos = (int(px), int(py) + 10)
-            pygame.draw.circle(surface, OUTLINE, badge_pos, 5)
-            pygame.draw.circle(surface, plan_col, badge_pos, 3)
+        tag = self._pigeon_tag(packet.number, is_ack, self.plan_colour_for(packet))
+        surface.blit(tag, tag.get_rect(midbottom=(int(px), int(py) - 16)))
+        if self.elapsed < self.love_until:
+            beat = 1 + 0.25 * abs(math.sin(self.elapsed * 6 + packet.number))
+            draw_heart(surface, HEART_PINK, (px, py - 42), 7 * beat)
+            if random.random() < 0.04:
+                self._spawn_heart(px, py - 26)
+
+    def _pigeon_tag(self, number: int, is_ack: bool, plan_col) -> pygame.Surface:
+        """Number tag flown above each pigeon: '#7' (white, edged in its route's colour)
+        for data, 'ACK #7' (solid green) for acks. Cached."""
+        key = (number, is_ack, plan_col)
+        tag = self._tag_cache.get(key)
+        if tag is None:
+            text = f"ACK #{number}" if is_ack else f"#{number}"
+            txt = self.font_small.render(text, True, OUTLINE)
+            w, h = txt.get_width() + 10, txt.get_height() + 2
+            tag = pygame.Surface((w, h + 2), pygame.SRCALPHA)
+            fill = ACCENT_GREEN if is_ack else (250, 250, 244)
+            edge = OUTLINE if is_ack or plan_col is None else plan_col
+            pygame.draw.rect(tag, OUTLINE, (0, 2, w, h), border_radius=6)
+            pygame.draw.rect(tag, fill, (0, 0, w, h), border_radius=6)
+            pygame.draw.rect(tag, edge, (0, 0, w, h), width=2, border_radius=6)
+            tag.blit(txt, txt.get_rect(center=(w // 2, h // 2)))
+            self._tag_cache[key] = tag
+        return tag
 
     # ---- cats
 
@@ -2019,7 +2633,7 @@ class NetworkGameUI:
              "Cats sit on lines and snatch a pigeon a tick. Drag a route's line onto someone to bend "
              "it round them, or Split a route to spread your pigeons."),
             (ACCENT_RED, "People crash... silently",
-             "Crashed people just look stuck buffering. Right-click to reboot (a healthy one gets knocked out!)."),
+             "Crashed people just look stuck buffering. Right-click to reboot: they keep their pigeons, but new arrivals are lost until they're back."),
             (ACCENT_BLUE, "Beat par",
              "Get every ack home in as few ticks as you can for 3 stars."),
         ]
