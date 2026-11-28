@@ -31,7 +31,10 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Turn-based, not real time.** Everything is measured in ticks. `Simulation.step()` advances
   the world by exactly one tick. No timer.
 - **Edges** are two-way. `capacity` = packets per tick, shared by both directions. A packet sent
-  on tick t arrives on tick t+1.
+  on tick t arrives on tick t+1. Each person sends their outbox **first in, first out**, and the
+  capacity is first come, first served. **Deliberate:** flooding a route (Send every tick) can
+  fill a line one way so ACKs coming back can't get through. That's intended: it punishes
+  spamming Send and rewards pacing and spreading routes, so don't "fix" it with direction fairness.
 - **Cats (link failure):** at the END of each tick, every cat-free line has `fail_chance` of a cat
   turning up. The cat sits on the line for `cat_stay` ticks (2-3) and, each tick, snatches up to
   `cat_appetite` (1) of the pigeons arriving over it, then leaves. Cats are **visible**, and
@@ -76,13 +79,21 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 ## UI (decided)
 
 - **Fullscreen-only** application. Cartoon look (sprites/palette in `game/ui.py`, `game/sprites.py`).
-  Each level has its own animated backdrop and messenger bird: 1 park + pigeons, 2 beach + seagulls,
-  3 rainy storm + puffins, 4 harbour docks + seagulls, 5 flooded town at sunset + pigeons (cycles
-  for extra levels). Acks have a green halo + "ACK #n" tag, data a "#n" tag, reboot pigeons an
+  Each level has its own animated backdrop and messenger bird (`Level.theme`): 1 park + pigeons,
+  2 beach + seagulls, 3 rainy storm + puffins, 4 harbour docks + seagulls, 5 flooded town at
+  sunset + pigeons; the tutorial uses the park. Acks have a green halo + "ACK #n" tag, data a "#n" tag, reboot pigeons an
   amber halo + "REBOOT" tag.
-- **Five levels** (`LEVELS` in `levels.py`; 4 and 5 have 2 and 3 HQs), each with a par tick count: finish under par for 3
+- **Tutorial + five levels** (`LEVELS` in `levels.py`; 4 and 5 have 2 and 3 HQs), each with a par tick count: finish under par for 3
   stars, under 1.5x par for 2. Win screen has stars, confetti, Replay and Next Level.
-- A **how-to-play card** shows on launch (H or ? reopens it). Each level opens with a title banner.
+- **Tutorial ("Pigeon School")** is first and the game starts on it. A lesson card at the bottom of
+  the map teaches one mechanic at a time and waits for the player to do it, with a pulsing ring +
+  arrow on what to use: welcome, draw a route (click HQ), way back (click HQ again), Send, Step
+  (batches), first ACK, a cat (drag the route around it), resend (pick a chip + Send), a crash
+  (R + click them), finish. Its map has **no random cats or crashes**: the script in
+  `game/tutorial.py` places its one cat and one crash itself (`Simulation.place_cat` /
+  `Simulation.crash`), so it plays out the same every time. The win screen waits for the last
+  lesson. "Skip tutorial" on the card (or Ctrl+S) jumps to Level 1.
+- A **how-to-play card** shows on launch when not starting on the tutorial (H or ? reopens it). Each level opens with a title banner.
 - **Drawing routes (waypoints):** click any person and the route finds the shortest way there
   (dashed preview while you hover). Click HQ to finish the trip out; then click HQ again for the
   same way back, or click people to choose a different way home and finish on You. Each finished
@@ -111,7 +122,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Sound** is synthesized in `game/sfx.py` (no files); M or the Sound button mutes.
 - Controls: click people = draw route · drag a route line = reroute · Split = copy a route · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
   cancel drawing · H help · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
-  level · Ctrl+S skip level (counts as a win) · D debug (shows crashed people) · Esc quit.
+  level · 0 or T tutorial · Ctrl+S skip level (counts as a win) · D debug (shows crashed people) · Esc quit.
 
 ## Code layout
 
@@ -122,7 +133,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 | `edge.py` | `Edge` - two-way link: capacity per tick, cat chance + current cat, packets in transit |
 | `graph.py` | `Graph` - nodes by name + edges |
 | `simulation.py` | `Simulation` - all game rules; `send()`, `step()`, `won` |
-| `levels.py` | `LEVELS` (5 levels with par ticks); node positions are in pixels, UI rescales them |
+| `levels.py` | `LEVELS` (tutorial + 5 levels with par ticks); node positions are in pixels, UI rescales them |
+| `game/tutorial.py` | Tutorial lesson script: lessons, goals, highlights, scripted cat + crash |
 | `game/ui.py` | `NetworkGameUI` - all drawing, input and animation |
 | `game/sprites.py` | Cartoon people, pigeons and cat sprites |
 | `game/sfx.py` | Synthesized sound effects |

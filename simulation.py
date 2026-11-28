@@ -120,6 +120,20 @@ class Simulation:
             self.delivered.add(n)
             self.acked.add(n)
 
+    # ---- scripted events (the tutorial uses these instead of random ones) ----
+
+    def place_cat(self, edge: Edge, ticks: int) -> None:
+        """Put a cat on `edge` right now, hunting for `ticks` ticks."""
+        edge.cat_ticks = max(1, ticks)
+
+    def crash(self, node: Node) -> None:
+        """Crash `node` right now (same rules as a random crash)."""
+        if node is self.source or self.is_dest(node) or node.is_down:
+            return
+        self.crashes += 1
+        for packet in node.crash():
+            self._lose(packet)
+
     def is_dest(self, node: Node) -> bool:
         return node in self.dests
 
@@ -279,8 +293,9 @@ class Simulation:
         return None
 
     def step(self) -> None:
-        if self.won:
-            return
+        # Stepping after every packet is acked is allowed: the tutorial keeps the world
+        # running to finish its lessons (e.g. a reboot pigeon still has to fly). The UI
+        # stops stepping once the level's win screen is up.
         self.tick += 1
         self.edge_losses = []
         self.new_cats = []

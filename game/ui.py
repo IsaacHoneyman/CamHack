@@ -9,6 +9,7 @@ import pygame
 from edge import Edge
 from game.sfx import Sfx
 from game.sprites import CartoonSpriteBank
+from game.tutorial import Tutorial
 from node import Node
 from packet import Packet
 
@@ -50,6 +51,7 @@ POUNCE_SECONDS = 0.8           # cat leaping at a pigeon and back
 POPUP_SECONDS = 1.3
 
 EGG_IMAGE = Path(__file__).resolve().parent.parent / "image.png"
+TUTORIAL_CARD_SPACE = 190  # map space kept free at the bottom for the tutorial's lesson card
 PEX_POPUP_SECONDS = 2.6   # how long "SIGEON PEX TIME" stays up
 HEART_RED = (238, 72, 110)
 INTRO_SECONDS = 3.2            # level title banner
@@ -221,6 +223,8 @@ class NetworkGameUI:
         self._park_cache: tuple | None = None
         self._backdrop_cache: tuple | None = None  # beach / storm levels
         self.reset_level(0)
+        if self.level.tutorial:
+            self.show_help = False  # the tutorial teaches it step by step instead
 
     # ------------------------------------------------------------------ state
 
@@ -278,10 +282,29 @@ class NetworkGameUI:
             f"Click {self._hq_names()} for the quickest route, or click people first to go via them."
         )
         self._compute_bounds()
+        self._tut_next_rect: pygame.Rect | None = None
+        self._tut_skip_rect: pygame.Rect | None = None
+        self.tutorial = Tutorial(self) if self.level.tutorial else None
 
     def next_level(self) -> None:
         nxt = self.level_index + 1
-        self.reset_level(nxt if nxt < len(self.levels) else 0)
+        self.reset_level(nxt if nxt < len(self.levels) else self._first_real_level())
+
+    def _first_real_level(self) -> int:
+        """Index of Level 1 (the tutorial, if any, comes before it)."""
+        return 1 if self.levels and self.levels[0]().tutorial else 0
+
+    def tutorial_finished(self) -> None:
+        """Called by the tutorial when its last lesson is done."""
+        if not self.over:
+            self._win()
+
+    def scripted_cat(self, edge: Edge) -> None:
+        """The tutorial put a cat on `edge`: play its arrival like a random one."""
+        self.cats[edge] = {"arrive": self.elapsed, "seed": random.random() * 6}
+        self._popup("!", ACCENT_RED, ("cat", edge), dur=1.0)
+        self.sfx.play("meow")
+        self.status_message = f"A cat landed on {edge.node_a.name}-{edge.node_b.name}!"
 
     @property
     def stars(self) -> int:
@@ -307,6 +330,8 @@ class NetworkGameUI:
     def node_pos(self, node: Node, viewport: pygame.Rect) -> tuple[float, float]:
         min_x, span_x, min_y, span_y = self._bounds
         pad_x, pad_top, pad_bottom = 96, 112, 62
+        if self.level.tutorial:
+            pad_bottom += TUTORIAL_CARD_SPACE  # keep the map clear of the lesson card
         usable_w = max(1, viewport.w - pad_x * 2)
         usable_h = max(1, viewport.h - pad_top - pad_bottom)
         return (
@@ -867,7 +892,7 @@ class NetworkGameUI:
         if events:
             self.status_message = f"Tick {self.sim.tick}: " + "; ".join(events) + "."
 
-        if self.sim.won:
+        if self.sim.won and (self.tutorial is None or self.tutorial.finished):
             self._win()
 
     def _win(self) -> None:
@@ -979,6 +1004,15 @@ class NetworkGameUI:
             )
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.tutorial is not None and not self.over:
+                if self._tut_skip_rect and self._tut_skip_rect.collidepoint(event.pos):
+                    self.sfx.play("click")
+                    self.next_level()
+                    return
+                if self._tut_next_rect and self._tut_next_rect.collidepoint(event.pos):
+                    self.sfx.play("click")
+                    self.tutorial.next_pressed()
+                    return
             for key, btn in btns.items():
                 if btn.enabled and btn.rect.collidepoint(event.pos):
                     self.sfx.play("click")
@@ -1057,14 +1091,17 @@ class NetworkGameUI:
             elif key == pygame.K_d:
                 self.debug = not self.debug
                 self.status_message = "Debug view ON: crashed people show red." if self.debug else "Debug view OFF."
-            elif pygame.K_1 <= key <= pygame.K_9 and key - pygame.K_1 < len(self.levels):
-                self.reset_level(key - pygame.K_1)
+            elif pygame.K_1 <= key <= pygame.K_9 and key - pygame.K_1 + self._first_real_level() < len(self.levels):
+                self.reset_level(key - pygame.K_1 + self._first_real_level())
+            elif key in (pygame.K_0, pygame.K_t) and self._first_real_level():
+                self.reset_level(0)
             elif self.over:
                 return
             elif key == pygame.K_SPACE:
                 self.send_all()
             elif key in (pygame.K_RETURN, pygame.K_RIGHT):
-                self.step()
+                if not (self.tutorial and self.tutorial.next_pressed()):
+                    self.step()
             elif key == pygame.K_BACKSPACE:
                 self.undo()
             elif key in (pygame.K_r, pygame.K_b):
@@ -1220,6 +1257,8 @@ class NetworkGameUI:
     def update(self, dt: float) -> None:
         self.elapsed += dt
         self.since_step += dt
+        if self.tutorial is not None and not self.over and not self.show_help:
+            self.tutorial.update()
         self.shake = max(0.0, self.shake - dt * 30)
         now = self.elapsed
         self.popups = [p for p in self.popups if now - p["start"] < p["dur"]]
@@ -1246,6 +1285,8 @@ class NetworkGameUI:
         self._draw_viewport(surface, viewport)
         self._draw_inspector(surface, inspector)
         self._draw_level_intro(surface, viewport)
+        if self.tutorial is not None and not self.over:
+            self._draw_tutorial(surface, viewport, inspector, btns)
 
         if self.over:
             self._draw_game_over(surface, size, btns, mouse_pos)
@@ -1278,7 +1319,9 @@ class NetworkGameUI:
         title_right = rect.x + 16 + title.get_width()
 
         stats = [
-            ("LEVEL", f"{self.level_index + 1}/{len(self.levels)}", ACCENT_AMBER),
+            ("LEVEL", "TUT" if self.level.tutorial else
+             f"{self.level_index + 1 - self._first_real_level()}/{len(self.levels) - self._first_real_level()}",
+             ACCENT_AMBER),
             ("TICK", str(self.sim.tick), ACCENT_CYAN),
             ("ACKED", f"{len(self.sim.acked)}/{self.sim.num_packets}", ACCENT_GREEN),
         ]
@@ -1363,7 +1406,7 @@ class NetworkGameUI:
     @property
     def bird_species(self) -> str:
         """The messenger bird that suits this level's backdrop."""
-        return ("pigeon", "seagull", "puffin", "seagull", "pigeon")[self.level_index % 5]
+        return ("pigeon", "seagull", "puffin", "seagull", "pigeon")[self.level.theme % 5]
 
     def _draw_level_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         if self.pex_mode:
@@ -1371,7 +1414,7 @@ class NetworkGameUI:
             if art is not None:
                 surface.blit(art, rect.topleft)
                 return
-        theme = self.level_index % 5
+        theme = self.level.theme % 5
         if theme == 0:
             self._draw_park_backdrop(surface, rect)
             return
@@ -2624,7 +2667,7 @@ class NetworkGameUI:
             yy += s.get_height()
 
     def _draw_hints(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
-        if self.over:
+        if self.over or self.tutorial is not None:
             return
         if self.drawing_back and len(self.ack_draw_route) == 1:
             x, y = self.node_pos(self.ack_draw_route[0], vp)
@@ -2974,6 +3017,108 @@ class NetworkGameUI:
         go = self.font_title.render("Click anywhere to play", True, ACCENT_AMBER)
         go.set_alpha(int(170 + 85 * math.sin(self.elapsed * 4)))
         surface.blit(go, go.get_rect(centerx=w // 2, bottom=card.bottom - 12))
+
+    # ---- tutorial
+
+    def _draw_tutorial(self, surface: pygame.Surface, vp: pygame.Rect, inspector: pygame.Rect, btns: dict) -> None:
+        """Lesson card at the bottom of the map, plus a pulsing ring and arrow on whatever
+        the lesson wants you to use."""
+        tut = self.tutorial
+        self._tut_next_rect = self._tut_skip_rect = None
+        if self.show_help:
+            return
+        for target in tut.highlights():
+            self._draw_tut_highlight(surface, vp, inspector, btns, target)
+
+        w = min(700, vp.w - 40)
+        pad = 18
+        text_w = w - pad * 2
+        body = pygame.Surface((text_w, 400), pygame.SRCALPHA)
+        body_h = self._draw_wrapped_text(body, tut.text, self.font_body, TEXT_PRIMARY, 0, 0, text_w)
+        needs_next = tut.lesson.needs_next and not tut.finished
+        h = pad + 18 + 30 + body_h + (52 if needs_next else 10) + pad // 2
+        card = pygame.Rect(0, 0, w, h)
+        card.midbottom = (vp.centerx, vp.bottom - 14)
+        draw_cartoon_panel(surface, card, bg=PANEL_BG, radius=14, shadow_offset=5)
+        pygame.draw.rect(surface, ACCENT_AMBER, card, width=3, border_radius=14)
+
+        n, total = tut.number
+        x, y = card.x + pad, card.y + pad
+        surface.blit(self.font_badge.render(f"TUTORIAL  ·  {n}/{total}", True, ACCENT_AMBER), (x, y))
+        dots_x = card.right - pad - total * 14
+        for i in range(total):
+            col = ACCENT_GREEN if i < n - 1 else (ACCENT_AMBER if i == n - 1 else PANEL_BORDER)
+            pygame.draw.circle(surface, col, (dots_x + i * 14 + 5, y + 7), 5)
+        y += 18
+        surface.blit(self.font_title.render(tut.title, True, TEXT_PRIMARY), (x, y))
+        if self.elapsed - tut.completed_at < 1.2 and n > 1:  # the lesson before was just done
+            nice = self.font_heading.render("✓ Nice!", True, OUTLINE)
+            pill = nice.get_rect(midright=(card.right - pad, y + 13)).inflate(14, 6)
+            pygame.draw.rect(surface, ACCENT_GREEN, pill, border_radius=9)
+            pygame.draw.rect(surface, OUTLINE, pill, width=2, border_radius=9)
+            surface.blit(nice, nice.get_rect(center=pill.center))
+        y += 30
+        surface.blit(body, (x, y))
+        y += body_h
+
+        mouse = pygame.mouse.get_pos()
+        skip = self.font_small.render("Skip tutorial", True, TEXT_DIM)
+        skip_rect = skip.get_rect(bottomright=(card.right - pad, card.bottom - 8))
+        if skip_rect.collidepoint(mouse):
+            skip = self.font_small.render("Skip tutorial", True, TEXT_PRIMARY)
+        surface.blit(skip, skip_rect)
+        pygame.draw.line(surface, TEXT_DIM, skip_rect.bottomleft, skip_rect.bottomright, 1)
+        self._tut_skip_rect = skip_rect.inflate(8, 8)
+        if needs_next:
+            btn = Button(pygame.Rect(x, y + 8, 150, 34), "Next  ▸  (Enter)", True, ACCENT_GREEN)
+            btn.draw(surface, self.font_body, btn.rect.collidepoint(mouse))
+            self._tut_next_rect = btn.rect
+
+    def _draw_tut_highlight(self, surface, vp: pygame.Rect, inspector: pygame.Rect, btns: dict, target) -> None:
+        pulse = 0.5 + 0.5 * math.sin(self.elapsed * 6)
+        kind = target[0]
+        if kind == "button":
+            btn = btns.get(target[1])
+            if btn is None:
+                return
+            ring = btn.rect.inflate(10 + 6 * pulse, 10 + 6 * pulse)
+            pygame.draw.rect(surface, ACCENT_AMBER, ring, width=4, border_radius=14)
+            tip = (btn.rect.centerx, btn.rect.bottom + 10)
+            self._draw_tut_arrow(surface, tip, up=True)
+            return
+        if kind == "chips":
+            rects = [r for _, r in self._packet_chip_rects(inspector)]
+            if not rects:
+                return
+            area = rects[0].unionall(rects[1:]).inflate(12 + 6 * pulse, 12 + 6 * pulse)
+            pygame.draw.rect(surface, ACCENT_AMBER, area, width=4, border_radius=10)
+            self._draw_tut_arrow(surface, (area.left - 8, area.centery), left=True)
+            return
+        if kind == "node":
+            cx, cy = self.node_pos(target[1], vp)
+            centre, r = (cx, cy - 30), 52 + 6 * pulse
+        else:  # cat
+            cx, cy = self._cat_seat(target[1], vp)
+            centre, r = (cx, cy), 34 + 5 * pulse
+        pygame.draw.circle(surface, OUTLINE, centre, r + 2, 6)
+        pygame.draw.circle(surface, ACCENT_AMBER, centre, r, 4)
+        self._draw_tut_arrow(surface, (centre[0], centre[1] - r - 6))
+
+    def _draw_tut_arrow(self, surface, tip: tuple[float, float], up: bool = False, left: bool = False) -> None:
+        """A bouncing amber arrow whose point is at `tip` (pointing down unless told)."""
+        bob = abs(math.sin(self.elapsed * 5)) * 10
+        x, y = tip
+        if left:
+            x -= bob
+            pts = [(x, y), (x - 22, y - 16), (x - 22, y - 7), (x - 46, y - 7),
+                   (x - 46, y + 7), (x - 22, y + 7), (x - 22, y + 16)]
+        else:
+            s = 1 if up else -1
+            y += s * bob
+            pts = [(x, y), (x - 16, y + s * 22), (x - 7, y + s * 22), (x - 7, y + s * 46),
+                   (x + 7, y + s * 46), (x + 7, y + s * 22), (x + 16, y + s * 22)]
+        pygame.draw.polygon(surface, ACCENT_AMBER, pts)
+        pygame.draw.polygon(surface, OUTLINE, pts, 3)
 
     def _draw_wrapped_text(self, surface, text: str, font, color, x: int, y: int, max_width: int) -> int:
         words = text.split(" ")

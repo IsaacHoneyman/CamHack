@@ -20,6 +20,8 @@ class Level:
     tagline: str = ""      # one-liner shown on the level card
     cat_stay: tuple[int, int] = (2, 3)  # ticks a cat hunts on a line
     cat_appetite: int = 1               # pigeons a cat snatches per tick
+    theme: int = 0         # backdrop + bird: 0 park, 1 beach, 2 storm, 3 docks, 4 sunset town
+    tutorial: bool = False  # scripted lessons (game/tutorial.py) instead of random events
 
     @property
     def dest(self) -> Node:
@@ -40,6 +42,37 @@ def _build(people: dict, links: list) -> Graph:
     for a, b, cap, cat in links:
         g.connect(a, b, cap, cat)
     return g
+
+
+def tutorial() -> Level:
+    """Pigeon School: a small map with no random cats or crashes. The tutorial script
+    (game/tutorial.py) places its one cat and one crash itself, on cue."""
+    g = _build(
+        {
+            "You":  (3.0, 80, 390),
+            "Ana":  (2.0, 330, 230),
+            "Ben":  (2.0, 330, 550),
+            "Cleo": (2.0, 600, 230),
+            "Dev":  (2.0, 600, 550),
+            "HQ":   (3.0, 860, 390),
+        },
+        [
+            ("You", "Ana", 2, 0.0),
+            ("You", "Ben", 2, 0.0),
+            ("Ana", "Ben", 1, 0.0),
+            ("Ana", "Cleo", 2, 0.0),
+            ("Ben", "Dev", 2, 0.0),
+            ("Cleo", "Dev", 1, 0.0),
+            ("Cleo", "HQ", 2, 0.0),
+            ("Dev", "HQ", 2, 0.0),
+        ],
+    )
+    return Level(
+        name="Tutorial: Pigeon School",
+        tagline="Learn the ropes, one step at a time.",
+        graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
+        num_packets=6, ack_timeout=12, crash_chance=0.0, par_ticks=40, theme=0, tutorial=True,
+    )
 
 
 def level_one() -> Level:
@@ -111,6 +144,7 @@ def level_two() -> Level:
         tagline="More people, more cats. Split your pigeons across routes.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
         num_packets=14, ack_timeout=22, crash_chance=0.006, par_ticks=44,
+        theme=1,
     )
 
 
@@ -163,6 +197,7 @@ def level_three() -> Level:
         tagline="Bigger coast, hungrier cats, flakier people. Trust nobody.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
         num_packets=20, ack_timeout=28, crash_chance=0.01, par_ticks=85,
+        theme=2,
     )
 
 
@@ -216,6 +251,7 @@ def level_four() -> Level:
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["South HQ"]],
         num_packets=20, ack_timeout=26, crash_chance=0.01, par_ticks=58,
+        theme=3,
     )
 
 
@@ -276,7 +312,8 @@ def level_five() -> Level:
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["Mid HQ"], g.nodes["South HQ"]],
         num_packets=24, ack_timeout=30, crash_chance=0.012, par_ticks=66,
+        theme=4,
     )
 
 
-LEVELS = [level_one, level_two, level_three, level_four, level_five]
+LEVELS = [tutorial, level_one, level_two, level_three, level_four, level_five]
