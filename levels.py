@@ -20,7 +20,7 @@ class Level:
     tagline: str = ""      # one-liner shown on the level card
     cat_stay: tuple[int, int] = (3, 4)  # ticks a cat sits on a line (the first only lets in-flight pigeons by)
     cat_appetite: int = 1               # pigeons a cat snatches per tick
-    theme: int = 0         # backdrop: 0 park, 1 beach, 2 storm, 3 container port, 4 sunset town
+    theme: int = 0         # backdrop: 0 park, 1 beach, 3 container port, 4 sunset town, 5 blizzard, 6 chalkboard
     bird: str = "pigeon"   # messenger bird (game/sprites.py BIRD_SPECIES); every level has its own
     tutorial: bool = False  # scripted lessons (game/tutorial.py) instead of random events
     max_routes: int | None = None  # routes the player may draw; None = route_limit's formula
@@ -82,7 +82,7 @@ def tutorial() -> Level:
         name="Tutorial: Pigeon School",
         tagline="Learn the ropes, one step at a time.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=8, ack_timeout=12, crash_chance=0.0, par_ticks=32, theme=0, bird="pigeon", tutorial=True,
+        num_packets=8, ack_timeout=12, crash_chance=0.0, par_ticks=32, theme=6, bird="pigeon", tutorial=True,
     )
 
 
@@ -112,7 +112,7 @@ def level_one() -> Level:
         name="Level 1: First Wave",
         tagline="Get 6 messages to HQ and hear back. Two routes beat one!",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=6, ack_timeout=14, crash_chance=0.01, par_ticks=18,
+        num_packets=6, ack_timeout=14, crash_chance=0.01, par_ticks=15,
         bird="robin",
     )
 
@@ -155,12 +155,12 @@ def level_two() -> Level:
         name="Level 2: Second Surge",
         tagline="More people, more cats. Split your pigeons across routes.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=14, ack_timeout=22, crash_chance=0.009, par_ticks=44,
+        num_packets=14, ack_timeout=22, crash_chance=0.009, par_ticks=45,
         theme=1, bird="seagull",
     )
 
 
-def level_three() -> Level:
+def level_five() -> Level:  # Storm Front: one HQ behind a bottleneck - the hardest, so last
     g = _build(
         {
             "You":  (4.0, 60, 390),
@@ -205,15 +205,15 @@ def level_three() -> Level:
         ],
     )
     return Level(
-        name="Level 3: Storm Front",
-        tagline="Bigger coast, hungrier cats, flakier people. Trust nobody.",
+        name="Level 5: Storm Front",
+        tagline="The final test: one HQ, a blizzard, hungry cats and sleepy people.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=20, ack_timeout=28, crash_chance=0.013, par_ticks=85,
-        theme=2, bird="puffin",
+        num_packets=20, ack_timeout=28, crash_chance=0.013, par_ticks=120,
+        theme=5, bird="puffin",
     )
 
 
-def level_four() -> Level:
+def level_three() -> Level:
     # Two HQs (either counts). The middle (Ben, Ivy) can reach both but is slow and cat-prone;
     # the flanks are each a clean road to one HQ.
     g = _build(
@@ -258,16 +258,16 @@ def level_four() -> Level:
         ],
     )
     return Level(
-        name="Level 4: Twin Harbours",
+        name="Level 3: Twin Harbours",
         tagline="Two HQs now! Either one will do, so spread your pigeons over both.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["South HQ"]],
-        num_packets=20, ack_timeout=26, crash_chance=0.013, par_ticks=58,
+        num_packets=20, ack_timeout=26, crash_chance=0.013, par_ticks=60,
         theme=3, bird="pelican",
     )
 
 
-def level_five() -> Level:
+def level_four() -> Level:
     # Three HQs down the far coast; Kim and Lou are shared gateways.
     g = _build(
         {
@@ -319,11 +319,11 @@ def level_five() -> Level:
         ],
     )
     return Level(
-        name="Level 5: Three Harbours",
-        tagline="Three HQs, one storm. Any HQ counts: find the clear way in.",
+        name="Level 4: Three Harbours",
+        tagline="Three HQs across the flooded town. Any HQ counts: find the clear way in.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["Mid HQ"], g.nodes["South HQ"]],
-        num_packets=24, ack_timeout=30, crash_chance=0.015, par_ticks=66,
+        num_packets=24, ack_timeout=30, crash_chance=0.015, par_ticks=100,
         theme=4, bird="duck",
     )
 

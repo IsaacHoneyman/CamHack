@@ -7,6 +7,7 @@ from pathlib import Path
 import pygame
 
 from edge import Edge
+from game.music import Music
 from game.sfx import Sfx
 from game.sprites import CartoonSpriteBank
 from game.tutorial import Tutorial
@@ -87,9 +88,9 @@ BUTTON_TIPS = {
     "halt": ("Halt  (H)", "Then click someone: they hold their pigeons for one step."),
     "reboot": ("Awaken  (R or B)", "Then click someone asleep: a wake-up pigeon flies down your route to them."),
     "settings": ("Settings", "Sound, restart this level, or go back to the menu (Ctrl+M)."),
-    "set_mute": ("Sound on / off  (M)", "Mute or unmute everything."),
-    "set_vol_minus": ("Quieter", "Turn the volume down."),
-    "set_vol_plus": ("Louder", "Turn the volume up."),
+    "set_mute": ("Sound on / off  (M)", "Mute or unmute the sound effects and music."),
+    "set_vol_minus": ("Quieter", "Turn the sound effects and music down."),
+    "set_vol_plus": ("Louder", "Turn the sound effects and music up."),
     "set_restart": ("Restart level", "Start this level again."),
     "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title screen. Your current run is discarded."),
     "replay": ("Replay  (R)", "Play this level again."),
@@ -240,6 +241,7 @@ class NetworkGameUI:
         self.font_badge = pygame.font.SysFont(family, 11, bold=True)
         self.sprites = CartoonSpriteBank(person_size=(68, 88), pigeon_size=(48, 40))
         self.sfx = Sfx()
+        self.music = Music(self.sfx)  # a looping 8-bit tune per level backdrop
         self.elapsed = 0.0
         self._sea_cache: tuple | None = None
         self._park_cache: tuple | None = None
@@ -251,6 +253,7 @@ class NetworkGameUI:
         self.run_scores: dict[int, int] = {}  # level index -> best score this run (Levels 1-5)
         self.new_high = False        # this run has set a new all-time high score
         self.credits_at = 0.0
+        self.credits_from_title = False   # credits opened from the title: no run score to show
         self.reset_level(0)
 
     # ------------------------------------------------------------------ state
@@ -266,6 +269,8 @@ class NetworkGameUI:
         self.level = self.levels[self.level_index]()
         random.seed(2026 if self.level.tutorial else None)  # the tutorial plays out the same every time
         self.sim = self.level.new_simulation()
+        if self.screen == "game":  # same backdrop (e.g. Restart): the tune just carries on
+            self.music.play(self.level.theme)
         self.route: list[Node] = [self.level.source]   # out leg being drawn
         self.ack_draw_route: list[Node] = []           # way-back leg being drawn
         self.drawing_back = False
@@ -323,6 +328,16 @@ class NetworkGameUI:
         self._tut_skip_rect: pygame.Rect | None = None
         self.tutorial = Tutorial(self) if self.level.tutorial else None
 
+    @property
+    def screen(self) -> str:
+        """"title" (launch), "game" or "credits"."""
+        return self._screen
+
+    @screen.setter
+    def screen(self, value: str) -> None:
+        self._screen = value  # each screen has its tune: the title theme, the level's, the credits
+        self.music.play(self.level.theme if value == "game" and hasattr(self, "level") else value)
+
     def next_level(self) -> None:
         nxt = self.level_index + 1
         if nxt >= len(self.levels):  # finished Level 5: roll the credits
@@ -340,10 +355,14 @@ class NetworkGameUI:
         self.reset_level(0 if tutorial else self._first_real_level())
         self.screen = "game"
 
-    def show_credits(self) -> None:
+    def show_credits(self, from_title: bool = False) -> None:
+        """Roll the credits: after finishing Level 5 (with the run's score first), or from
+        the title screen's Credits button (just the credits)."""
+        self.credits_from_title = from_title
         self.screen = "credits"
         self.credits_at = self.elapsed
-        self.sfx.play("win")
+        if not from_title:
+            self.sfx.play("win")
 
     def _first_real_level(self) -> int:
         """Index of Level 1 (the tutorial, if any, comes before it)."""
@@ -1063,6 +1082,7 @@ class NetworkGameUI:
                 self.high_score = save_high_score(self.run_total)
                 self.new_high = True
         self.confetti = []
+        self.music.duck()  # let the fanfare through
         self.sfx.play("win")
 
     def skip_level(self) -> None:
@@ -1078,10 +1098,7 @@ class NetworkGameUI:
 
     def buttons(self, top_bar: pygame.Rect, size: tuple[int, int]) -> dict[str, Button]:
         planned = self.planned_send()
-        send_label = f"Send {planned}"
-        if len(self.plans) > 1:  # e.g. "Send 5 · R1 3 · R2 2"
-            send_label += "".join(f"  ·  R{k + 1} {p.count}" for k, p in enumerate(self.plans))
-        send_w = max(110, self.font_body.size(send_label)[0] + 30)
+        send_label, send_w = "Send", 110
         live = not self.over
         y, x = top_bar.y + 14, top_bar.right - 14
         btns: dict[str, Button] = {}
@@ -1286,8 +1303,7 @@ class NetworkGameUI:
                             f"{self.level.routes_per_line} lanes.")
                 return
             moved = self._apply_route_change(plan, leg, new)
-            self.selected_plan = plan
-            self.selected_at = None
+            self.selected_plan = None  # a reroute isn't a pick: no route card afterwards
             self._popup("REROUTED!", plan.colour, ("node", node))
             self.status_message = (
                 f"Route {self.plans.index(plan) + 1} now goes "
@@ -1405,12 +1421,14 @@ class NetworkGameUI:
             self.toggle_halt_mode()
         elif key in ("sound", "set_mute"):
             muted = self.sfx.toggle_mute()
-            self.status_message = "Sound off." if muted else "Sound on."
+            self.music.set_muted(muted)
+            self.status_message = "Sound and music off." if muted else "Sound and music on."
         elif key == "settings":
             self.settings_open = not self.settings_open
             self._menu_confirm_at = -99.0
         elif key in ("set_vol_minus", "set_vol_plus"):
             v = self.sfx.change_volume(0.1 if key == "set_vol_plus" else -0.1)
+            self.music.refresh_volume()
             self.status_message = f"Volume {round(v * 100)}%."
         elif key == "set_restart":
             self.settings_open = False
@@ -1633,6 +1651,10 @@ class NetworkGameUI:
         if key is None or self.elapsed - self._tip_since < TOOLTIP_DELAY:
             return
         head, body = BUTTON_TIPS[key]
+        if key == "send" and self.plans:  # what this Send will launch, route by route
+            body = (f"Sends {self.planned_send()}: "
+                    + ", ".join(f"Route {k + 1} {p.count}" for k, p in enumerate(self.plans))
+                    + ". Click a route to change its number (0 = it sits out).")
         if key == "halt" and self.halt_mode:
             head, body = "Cancel halt  (H)", "Or right-click."
         elif key == "reboot" and self.reboot_mode:
@@ -1767,8 +1789,8 @@ class NetworkGameUI:
             surface.blit(patch, at)
         pygame.draw.rect(surface, OUTLINE, viewport, width=2, border_radius=14)
 
-    # ---- level backdrops: 1 = park, 2 = beach, 3 = storm, 4 = container port,
-    #      5 = flooded town at sunset (cycles for extra levels)
+    # ---- level backdrops (Level.theme): 0 park, 1 beach, 2 rainy green (unused), 3 container port,
+    #      4 flooded town at sunset, 5 blizzard, 6 chalkboard (tutorial)
 
     @property
     def bird_species(self) -> str:
@@ -1781,15 +1803,17 @@ class NetworkGameUI:
             if art is not None:
                 surface.blit(art, rect.topleft)
                 return
-        theme = self.level.theme % 5
+        theme = self.level.theme % 7
         if theme == 0:
             self._draw_park_backdrop(surface, rect)
             return
         render, animate = {
             1: (self._render_beach, self._animate_beach),
-            2: (self._render_storm, self._animate_storm),
+            2: (self._render_storm, self._animate_storm),   # rainy town green (no level uses it now)
             3: (self._render_port, self._animate_port),
             4: (self._render_flood, self._animate_flood),
+            5: (self._render_blizzard, self._animate_blizzard),
+            6: (self._render_chalkboard, self._animate_chalkboard),
         }[theme]
         key = (rect.size, id(self.level), theme)
         if self._backdrop_cache is None or self._backdrop_cache[0] != key:
@@ -1948,6 +1972,201 @@ class NetworkGameUI:
             y = rect.y + 10 + (k * 23) % 34
             if math.sin(self.elapsed * 3 + k) > 0.3:
                 pygame.draw.line(surface, (220, 244, 255), (x, y), (x + 10, y), 2)
+
+    def _render_blizzard(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Level 5 (Storm Front): a snowed-in mountain pass in a blizzard. Snowdrifts,
+        frozen ponds, rocks and snowy pines; snow drives across it sideways."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"blizzard-{w}x{h}")
+        clearance = self._backdrop_clearance(rect)
+
+        for y in range(h):  # cold snow, a touch bluer further down
+            pygame.draw.line(surf, lerp_colour((232, 240, 250), (200, 216, 236), y / max(1, h - 1)), (0, y), (w, y))
+        drifts = pygame.Surface((w, h), pygame.SRCALPHA)
+        for _ in range(w * h // 9000):  # soft drift shadows and highlights
+            x, y = rng.uniform(-40, w), rng.uniform(0, h)
+            dw = rng.uniform(60, 160)
+            pygame.draw.arc(drifts, (150, 176, 214, 70), (x, y, dw, dw * 0.35), 0.3, math.pi - 0.3, 3)
+            pygame.draw.arc(drifts, (255, 255, 255, 140), (x + 4, y + 3, dw - 8, dw * 0.3), 0.4, math.pi - 0.4, 2)
+        surf.blit(drifts, (0, 0))
+        for _ in range(w * h // 500):  # sparkle in the snow
+            surf.set_at((int(rng.uniform(0, w)), int(rng.uniform(0, h))), (255, 255, 255))
+
+        taken: list = []
+        ponds = self._scatter(rng, w, h, max(4, w * h // 110000), (26, 44), clearance, taken,
+                              lambda x, y, r: [(x, y, r * 1.1 + 5)])
+        rocks = self._scatter(rng, w, h, max(6, w * h // 60000), (12, 20), clearance, taken,
+                              lambda x, y, r: [(x, y, r + 4)])
+        pines = self._scatter(rng, w, h, max(10, w * h // 40000), (18, 28), clearance, taken,
+                              lambda x, y, r: [(x, y + r * 0.2, r * 1.2), (x, y - r * 1.35, r * 0.95)])
+
+        cracks = []
+        for x, y, r in ponds:  # frozen ponds with cracks in the ice
+            pr = pygame.Rect(0, 0, r * 2.2, r * 0.9)
+            pr.center = (x, y)
+            pygame.draw.ellipse(surf, (176, 198, 222), pr.inflate(10, 8))
+            pygame.draw.ellipse(surf, (164, 214, 240), pr)
+            pygame.draw.ellipse(surf, (206, 236, 250), pr.inflate(-pr.w * 0.45, -pr.h * 0.55).move(-pr.w * 0.14, -pr.h * 0.12))
+            for _ in range(3):
+                sx, sy = x + rng.uniform(-r * 0.6, r * 0.6), y + rng.uniform(-r * 0.2, r * 0.2)
+                pts = [(sx, sy)]
+                for _ in range(3):
+                    sx += rng.uniform(-r * 0.3, r * 0.3)
+                    sy += rng.uniform(-r * 0.12, r * 0.12)
+                    pts.append((min(max(sx, pr.x + 6), pr.right - 6), min(max(sy, pr.y + 4), pr.bottom - 4)))
+                pygame.draw.lines(surf, (120, 160, 196), False, pts, 1)
+            cracks.append(pr)
+
+        for x, y, r in rocks:  # rocks poking out, capped with snow
+            pts = [(x + math.cos(a) * r * rng.uniform(0.8, 1.1), y + math.sin(a) * r * 0.7 * rng.uniform(0.8, 1.1))
+                   for a in (k * math.pi / 4 for k in range(8))]
+            pygame.draw.polygon(surf, (112, 118, 134), pts)
+            pygame.draw.polygon(surf, OUTLINE, pts, 2)
+            cap = [(x - r * 0.8, y - r * 0.15), (x - r * 0.4, y - r * 0.6), (x + r * 0.3, y - r * 0.7),
+                   (x + r * 0.85, y - r * 0.2), (x + r * 0.3, y - r * 0.05), (x - r * 0.3, y - r * 0.1)]
+            pygame.draw.polygon(surf, (250, 252, 255), cap)
+
+        for x, y, r in sorted(pines, key=lambda p: p[1]):  # snowy pines, back to front
+            pygame.draw.ellipse(surf, (176, 192, 216), (x - r, y + r * 0.4, r * 2, r * 0.6))
+            pygame.draw.rect(surf, OUTLINE, (x - 4, y, 8, r * 0.7))
+            shade = rng.choice([(40, 92, 82), (34, 82, 76), (48, 102, 88)])
+            for k in range(3):
+                ty = y - k * r * 0.62
+                tw = r * (1.15 - k * 0.25)
+                tri = [(x - tw, ty + r * 0.2), (x + tw, ty + r * 0.2), (x, ty - r * 0.9)]
+                pygame.draw.polygon(surf, OUTLINE, [(px + (2 if px > x else -2 if px < x else 0),
+                                                     py + (2 if py > ty else -2)) for px, py in tri])
+                pygame.draw.polygon(surf, shade, tri)
+                snow = [(x - tw * 0.55, ty - r * 0.18), (x, ty - r * 0.9), (x + tw * 0.55, ty - r * 0.18),
+                        (x + tw * 0.2, ty - r * 0.3), (x - tw * 0.2, ty - r * 0.26)]
+                pygame.draw.polygon(surf, (248, 252, 255), snow)
+
+        flakes = [(rng.uniform(0, w), rng.uniform(0, h), rng.uniform(90, 170), rng.uniform(1.5, 3.2),
+                   rng.uniform(0, 6.28)) for _ in range(max(90, w * h // 7000))]
+        return surf, {"flakes": flakes, "ponds": cracks, "seed": rng.random() * 100}
+
+    def _animate_blizzard(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        t = self.elapsed
+        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        gust = 0.6 + 0.4 * math.sin(t * 0.7 + extra["seed"])  # the wind picks up and eases off
+        for x0, y0, speed, size, phase in extra["flakes"]:
+            x = (x0 + t * speed * (1.2 + gust)) % (rect.w + 40) - 20
+            y = (y0 + t * speed * 0.55 + math.sin(t * 2 + phase) * 6) % (rect.h + 40) - 20
+            pygame.draw.circle(layer, (140, 166, 204, 110), (x, y), size + 1)  # faint edge: visible on snow
+            pygame.draw.circle(layer, (255, 255, 255, 230), (x, y), size)
+        for k in range(6):  # streaks of wind-driven snow
+            yy = (k * 131 + t * 40) % rect.h
+            xx = (k * 257 + t * 520 * gust) % (rect.w + 300) - 150
+            pygame.draw.line(layer, (255, 255, 255, int(70 * gust)), (xx, yy), (xx + 120, yy + 18), 2)
+        surface.blit(layer, rect.topleft)
+
+    def _render_chalkboard(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Tutorial (Pigeon School): the map is drawn on a classroom chalkboard, with chalk
+        doodles, sums and smudges, in a wooden frame."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"chalk-{w}x{h}")
+        clearance = self._backdrop_clearance(rect)
+
+        for y in range(h):
+            pygame.draw.line(surf, lerp_colour((44, 82, 64), (34, 66, 52), y / max(1, h - 1)), (0, y), (w, y))
+        smudge = pygame.Surface((w, h), pygame.SRCALPHA)
+        for _ in range(max(8, w * h // 50000)):  # old rubbed-out chalk
+            x, y, sw = rng.uniform(0, w), rng.uniform(0, h), rng.uniform(80, 220)
+            for k in range(6):
+                pygame.draw.line(smudge, (230, 240, 230, 10), (x, y + k * 6), (x + sw, y + k * 6 + rng.uniform(-8, 8)), 9)
+        for _ in range(w * h // 300):  # chalk dust
+            smudge.set_at((int(rng.uniform(0, w)), int(rng.uniform(0, h))), (230, 240, 230, rng.randint(20, 60)))
+        surf.blit(smudge, (0, 0))
+
+        chalk = [(246, 246, 238), (250, 236, 150), (250, 180, 196), (170, 214, 250), (190, 240, 180)]
+        font = pygame.font.SysFont(["comicsansms", "dejavusans", "verdana", "sans"], 26, bold=True)
+        small = pygame.font.SysFont(["comicsansms", "dejavusans", "verdana", "sans"], 18, bold=True)
+        taken: list = []
+
+        def chalk_text(text, f, x, y, colour, angle):
+            img = f.render(text, True, colour)
+            img = pygame.transform.rotate(img, angle)
+            img.set_alpha(165)
+            surf.blit(img, img.get_rect(center=(x, y)))
+
+        # The lesson title, big, in the clearest spot along the top
+        title = font.render("PIGEON SCHOOL", True, chalk[0])
+        tw = title.get_width()
+        spots = self._scatter(rng, w, h, 1, (tw / 2, tw / 2), clearance, taken,
+                              lambda x, y, r: [(x + d * (r - 22), y, 24) for d in (-1, -0.5, 0, 0.5, 1)],
+                              ok=lambda fp: fp[0][1] < h * 0.4, tries=1500)
+        for x, y, _ in spots:
+            chalk_text("PIGEON SCHOOL", font, x, y, chalk[0], rng.uniform(-3, 3))
+            pygame.draw.line(surf, lerp_colour(chalk[1], (44, 82, 64), 0.3), (x - tw / 2, y + 20), (x + tw / 2, y + 22), 3)
+
+        words = ["ACK!", "coo coo", "1 + 1 = 2", "A B C", "hop hop!", "no cats!", "send > step", "8 x ACK",
+                 "x = coo", "homework:", "fly safe"]
+        rng.shuffle(words)
+        for (x, y, r), word in zip(self._scatter(rng, w, h, len(words), (44, 64), clearance, taken,
+                                                 lambda x, y, r: [(x - r * 0.5, y, 18), (x + r * 0.5, y, 18)]), words):
+            chalk_text(word, small, x, y, rng.choice(chalk), rng.uniform(-8, 8))
+
+        def pigeon_doodle(x, y, s, col):
+            c = (*col, 170)
+            layer = pygame.Surface((int(s * 4), int(s * 3)), pygame.SRCALPHA)
+            ox, oy = s * 2, s * 1.6
+            pygame.draw.ellipse(layer, c, (ox - s, oy - s * 0.6, s * 2, s * 1.2), 3)        # body
+            pygame.draw.circle(layer, c, (ox + s * 1.1, oy - s * 0.7), s * 0.45, 3)        # head
+            pygame.draw.line(layer, c, (ox + s * 1.5, oy - s * 0.7), (ox + s * 1.85, oy - s * 0.55), 3)  # beak
+            pygame.draw.arc(layer, c, (ox - s * 0.6, oy - s * 1.2, s * 1.2, s * 1.0), 0.2, math.pi - 0.2, 3)  # wing
+            pygame.draw.line(layer, c, (ox - s, oy), (ox - s * 1.6, oy - s * 0.3), 3)      # tail
+            pygame.draw.circle(layer, c, (ox + s * 1.2, oy - s * 0.8), 2)                  # eye
+            surf.blit(layer, layer.get_rect(center=(x, y)))
+
+        for x, y, r in self._scatter(rng, w, h, max(4, w * h // 120000), (16, 22), clearance, taken,
+                                     lambda x, y, r: [(x, y, r * 2)]):
+            pigeon_doodle(x, y, r, rng.choice(chalk))
+        for x, y, r in self._scatter(rng, w, h, max(10, w * h // 45000), (10, 16), clearance, taken,
+                                     lambda x, y, r: [(x, y, r + 4)], gap=8):
+            col, kind = (*rng.choice(chalk), 160), rng.random()
+            layer = pygame.Surface((int(r * 2 + 8), int(r * 2 + 8)), pygame.SRCALPHA)
+            cx = cy = r + 4
+            if kind < 0.3:  # star
+                pts = [(cx + math.cos(-math.pi / 2 + k * math.pi / 5) * (r if k % 2 == 0 else r * 0.45),
+                        cy + math.sin(-math.pi / 2 + k * math.pi / 5) * (r if k % 2 == 0 else r * 0.45)) for k in range(10)]
+                pygame.draw.polygon(layer, col, pts, 2)
+            elif kind < 0.5:  # heart (the classic heart curve)
+                pts = [(cx + r / 17 * 16 * math.sin(a) ** 3,
+                        cy - r / 17 * (13 * math.cos(a) - 5 * math.cos(2 * a) - 2 * math.cos(3 * a) - math.cos(4 * a)))
+                       for a in (k * math.pi / 16 for k in range(32))]
+                pygame.draw.polygon(layer, col, pts, 2)
+            elif kind < 0.7:  # smiley
+                pygame.draw.circle(layer, col, (cx, cy), r, 2)
+                pygame.draw.circle(layer, col, (cx - r * 0.35, cy - r * 0.25), 2)
+                pygame.draw.circle(layer, col, (cx + r * 0.35, cy - r * 0.25), 2)
+                pygame.draw.arc(layer, col, (cx - r * 0.55, cy - r * 0.3, r * 1.1, r * 0.9), math.pi + 0.3, -0.3, 2)
+            elif kind < 0.85:  # tally marks
+                for k in range(4):
+                    pygame.draw.line(layer, col, (cx - r * 0.6 + k * r * 0.35, cy - r * 0.6),
+                                     (cx - r * 0.6 + k * r * 0.35, cy + r * 0.6), 2)
+                pygame.draw.line(layer, col, (cx - r * 0.8, cy + r * 0.4), (cx + r * 0.7, cy - r * 0.4), 2)
+            else:  # swirl
+                pygame.draw.lines(layer, col, False, [(cx + math.cos(a) * a * r / 10, cy + math.sin(a) * a * r / 10)
+                                                      for a in (k * 0.4 for k in range(26))], 2)
+            surf.blit(layer, (x - r - 4, y - r - 4))
+
+        # Wooden frame round the board (inside the map's rounded border)
+        fw = 10
+        for k in range(fw):
+            col = lerp_colour((150, 96, 54), (112, 70, 40), k / fw)
+            pygame.draw.rect(surf, col, (k, k, w - 2 * k, h - 2 * k), 1)
+        pygame.draw.rect(surf, (70, 44, 28), (fw, fw, w - 2 * fw, h - 2 * fw), 2)
+        motes = [(rng.uniform(0, w), rng.uniform(0, h), rng.uniform(4, 10), rng.uniform(0, 6.28)) for _ in range(30)]
+        return surf, {"motes": motes}
+
+    def _animate_chalkboard(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        t = self.elapsed
+        for x0, y0, speed, phase in extra["motes"]:  # chalk dust drifting down
+            x = rect.x + (x0 + math.sin(t * 0.5 + phase) * 14) % rect.w
+            y = rect.y + (y0 + t * speed) % rect.h
+            pygame.draw.circle(surface, (214, 226, 214), (x, y), 1)
 
     def _render_storm(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
         """Level 3: a dark, rain-lashed town green with puddles, pines and street lamps."""

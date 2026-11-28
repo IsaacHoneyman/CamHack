@@ -102,17 +102,21 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 
 - **Fullscreen-only** application. Cartoon look (sprites/palette in `game/ui.py`, `game/sprites.py`).
   Each level has its own animated backdrop (`Level.theme`) and its own messenger bird
-  (`Level.bird`): tutorial park + pigeons, 1 park + robins, 2 beach + seagulls, 3 rainy storm +
-  puffins, 4 container port (ships, container stacks, gantry cranes) + pelicans, 5 flooded town
-  at sunset (lighthouse on a flat islet) + ducks. Acks have a green halo + "ACK #n" tag, data a "#n" tag, reboot pigeons an
-  amber halo + "REBOOT" tag.
+  (`Level.bird`), all different: tutorial chalkboard + pigeons, 1 park + robins, 2 beach + seagulls,
+  3 container port (ships, container stacks, gantry cranes) + pelicans, 4 flooded town at sunset
+  (lighthouse on a flat islet) + ducks, 5 blizzard on a mountain pass + puffins. Acks have a green
+  halo + "ACK #n" tag, data a "#n" tag, wake-up pigeons an amber halo + "WAKE UP" tag.
 - **Title screen** (`game/screens.py`) on launch: "Pigeon Loss", the all-time high score, Play
-  (new run from Level 1) and Tutorial, over the current level's scenery with every bird flying by.
+  (new run from Level 1), Tutorial and Credits (keys Enter / T / C), over the current level's
+  scenery with every bird flying by. Credits from the title skip the run score.
 - **Credits** roll after Level 5 (its win card's button is "Credits ▸"): the run's score (and NEW
   HIGH SCORE!), then the team and every LLM that helped (`screens.CREDITS`). Click, or wait, to return to the title.
-- **Tutorial + five levels** (`LEVELS` in `levels.py`; 4 and 5 have 2 and 3 HQs), each with a par tick count: finish under par for 3
-  stars, under 1.5x par for 2. Win screen has stars, confetti, Replay and Next Level.
-- **Tutorial ("Pigeon School")** is first and the game starts on it. A lesson card at the bottom of
+- **Tutorial + five levels** (`LEVELS` in `levels.py`), in rising difficulty: 1 First Wave, 2 Second
+  Surge, 3 Twin Harbours (2 HQs), 4 Three Harbours (3 HQs), 5 Storm Front (one HQ behind a
+  bottleneck: the hardest). Each has a par tick count, measured with a decent-player bot (about 15%
+  over its median): finish under par for 3 stars, under 1.5x par for 2. Win screen has stars,
+  confetti, Replay and Next Level.
+- **Tutorial ("Pigeon School")** comes before Level 1 (the title's Tutorial button). A lesson card at the bottom of
   the map teaches one mechanic at a time and waits for the player to do it, with a pulsing ring +
   arrow on what to use. Every scripted event is **staged so the action makes sense right then**:
   welcome, draw a route (click HQ), way back (click HQ again), Send 5, Step twice (pigeons spread
@@ -158,8 +162,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   Pigeons already on their way that haven't passed the changed bit switch to the new path
   (`Simulation.reroute`). There is deliberately **no automatic detour** around cats: dodging
   them is the player's job.
-- **Send** (Space) shows its total and, with several routes, the breakdown ("Send 5 · R1 3 · R2 2").
-  It sends each route its count of unacked pigeons (never-sent first, then oldest,
+- **Send** (Space; its tooltip lists each route's count) sends each route its count of unacked pigeons (never-sent first, then oldest,
   i.e. it resends).
 - **Cats:** a cat leaps out of the sea onto a line when it arrives (meow + "!"), sits there with
   paw dots counting its ticks left while the line glows red (a red hazard band drawn over any
@@ -175,6 +178,11 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Halt:** press H (or the top-bar Halt button, which turns into Cancel), then click a person:
   a red HALT sign shows over them (with "x2", "x3"... when halts are stacked) until it runs out.
   Halt them again to add a step. H again or right-click leaves halt mode.
+- **Music**: 8-bit, synthesized in `game/music.py` (no files): one looping tune per backdrop (pulse lead,
+  pulse arpeggio, triangle bass, noise drums on 4 reserved mixer channels), written as chords + an
+  8th-note melody in `TUNES`, plus a title theme and a credits tune (`Music.play` follows
+  `ui.screen`). Settings' Sound / M mutes it too, Settings' volume sets it, and it dips under the win
+  fanfare.
 - **Sound** is synthesized in `game/sfx.py` (no files): plucked/woodblock/marimba tones, filtered
   noise for wings and chomps, a formant meow; no raw square waves. M mutes; the Settings menu has mute and a master volume (`Sfx.volume`).
 - **Settings** (top-bar button, far right; replaces the old Sound and Restart buttons) opens a
@@ -204,6 +212,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 | `game/ui.py` | `NetworkGameUI` - all drawing, input and animation |
 | `game/sprites.py` | Cartoon people, pigeons and cat sprites |
 | `game/sfx.py` | Synthesized sound effects |
+| `game/music.py` | Synthesized 8-bit background music, one tune per level backdrop |
 | `main.py` | Starts pygame fullscreen and runs the loop |
 | `game/models.py`, `game/level.py` | Old prototype models from the first UI version; unused |
 

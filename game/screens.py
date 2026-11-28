@@ -20,7 +20,7 @@ CREDITS: list[tuple[str, str]] = [
     ("gap", ""),
     ("head", "Built with"),
     ("name", "Python + pygame-ce"),
-    ("small", "Every sound synthesized from scratch, every sprite drawn in code"),
+    ("small", "Every sound and every 8-bit tune synthesized from scratch, every sprite drawn in code"),
     ("gap", ""),
     ("head", "With a little help from every LLM we could find"),
     ("name", "Claude"),
@@ -117,10 +117,12 @@ def _set_cursor(ui, hand: bool) -> None:
 def title_buttons(ui, size: tuple[int, int]) -> dict:
     m = _ui_mod()
     w, h = size
-    y = int(h * 0.68)
+    y, bw, gap = int(h * 0.68), 210, 18
+    x = w // 2 - (3 * bw + 2 * gap) // 2
     return {
-        "play": m.Button(pygame.Rect(w // 2 - 230, y, 220, 58), "Play  ▸", True, m.ACCENT_GREEN),
-        "tutorial": m.Button(pygame.Rect(w // 2 + 10, y, 220, 58), "Tutorial", True, m.ACCENT_BLUE),
+        "play": m.Button(pygame.Rect(x, y, bw, 58), "Play  ▸", True, m.ACCENT_GREEN),
+        "tutorial": m.Button(pygame.Rect(x + bw + gap, y, bw, 58), "Tutorial", True, m.ACCENT_BLUE),
+        "credits": m.Button(pygame.Rect(x + 2 * (bw + gap), y, bw, 58), "Credits", True, m.ACCENT_AMBER),
     }
 
 
@@ -162,7 +164,8 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     btns = title_buttons(ui, (w, h))
     for b in btns.values():
         b.draw(surface, ui.font_title, b.rect.collidepoint(mouse))
-    hint = ui.font_body.render("Play = Levels 1-5, scored as one run   ·   Enter play   ·   T tutorial   ·   Esc quit",
+    hint = ui.font_body.render("Play = Levels 1-5, scored as one run   ·   Enter play   ·   T tutorial   ·   "
+                               "C credits   ·   Esc quit",
                                True, m.TEXT_MUTED)
     surface.blit(hint, hint.get_rect(center=(w // 2, int(h * 0.68) + 92)))
     _set_cursor(ui, any(b.rect.collidepoint(mouse) for b in btns.values()))
@@ -179,9 +182,14 @@ def title_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
             choice = "play"
         elif event.key in (pygame.K_t, pygame.K_0):
             choice = "tutorial"
+        elif event.key == pygame.K_c:
+            choice = "credits"
     if choice:
         ui.sfx.play("click")
-        ui.start_from_title(tutorial=choice == "tutorial")
+        if choice == "credits":
+            ui.show_credits(from_title=True)
+        else:
+            ui.start_from_title(tutorial=choice == "tutorial")
 
 
 # ---------------------------------------------------------------- credits
@@ -195,13 +203,16 @@ def _credits_lines(ui) -> list[tuple[pygame.Surface | None, int]]:
         lines.append((surf, surf.get_height() + pad))
 
     add(_outlined(ui._big_font, "Pigeon Loss", m.ACCENT_AMBER, m.OUTLINE, 5), 30)
-    add(_outlined(ui.font_big, "The coast is connected!", m.TEXT_PRIMARY, m.OUTLINE, 3), 40)
-    add(ui.font_heading.render("YOUR RUN", True, m.ACCENT_AMBER), 8)
-    add(_outlined(ui.font_huge, f"{ui.run_total:,} points", (255, 255, 255), m.OUTLINE, 3), 8)
-    if ui.new_high:
-        add(_outlined(ui.font_big, "NEW HIGH SCORE!", m.ACCENT_GREEN, m.OUTLINE, 3), 60)
-    else:
+    if ui.credits_from_title:  # just the credits: no run was played
         add(ui.font_title.render(f"All-time high score: {ui.high_score['score']:,}", True, m.TEXT_MUTED), 60)
+    else:
+        add(_outlined(ui.font_big, "The coast is connected!", m.TEXT_PRIMARY, m.OUTLINE, 3), 40)
+        add(ui.font_heading.render("YOUR RUN", True, m.ACCENT_AMBER), 8)
+        add(_outlined(ui.font_huge, f"{ui.run_total:,} points", (255, 255, 255), m.OUTLINE, 3), 8)
+        if ui.new_high:
+            add(_outlined(ui.font_big, "NEW HIGH SCORE!", m.ACCENT_GREEN, m.OUTLINE, 3), 60)
+        else:
+            add(ui.font_title.render(f"All-time high score: {ui.high_score['score']:,}", True, m.TEXT_MUTED), 60)
     for kind, text in CREDITS:
         if kind == "gap":
             lines.append((None, 34))
