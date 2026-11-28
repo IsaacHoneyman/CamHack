@@ -1,8 +1,13 @@
-"""Scoring: points for finishing a level, and the all-time high score on disk.
+"""Best times, saved on this PC: the fewest ticks for each level, and for a full run.
 
-A level's score rewards speed against its par: 1000 * par / ticks (so exactly par = 1000,
-twice as fast as par = 2000), plus 500 per star. A run is Levels 1-5 played in order; its
-score is the total, and the best run total ever is the all-time high score.
+  - Each level (all but the tutorial) keeps its best (fewest ticks), recorded the moment you win it.
+  - The best **full run** is the fewest total ticks for every level played in one go from
+    the title's Play (no skipped levels; replaying a level during the run keeps your best
+    try at it). It's the big number on the title screen.
+
+Saved in `highscore.json` next to the game (git-ignored, so every machine has its own).
+Stars come from the level's par: at or under par = 3, within 1.5x par = 2, else 1. The
+tutorial has no par and isn't timed. Old points-format files are ignored.
 """
 from __future__ import annotations
 
@@ -11,6 +16,13 @@ from datetime import date
 from pathlib import Path
 
 HIGHSCORE_FILE = Path(__file__).resolve().parent / "highscore.json"
+
+# Best times are saved under each level's fixed `Level.key`; files from before that used
+# the level's name, so those names are converted on load (nobody loses their times).
+OLD_NAMES = {
+    "Level 1: First Wave": "park", "Level 2: Second Surge": "beach", "Level 3: Twin Harbours": "port",
+    "Level 4: Three Harbours": "flood", "Level 5: Storm Front": "blizzard",
+}
 
 
 def stars_for(ticks: int, par: int) -> int:
@@ -22,23 +34,48 @@ def stars_for(ticks: int, par: int) -> int:
     return 1
 
 
-def level_score(ticks: int, par: int) -> int:
-    return round(1000 * par / max(1, ticks)) + 500 * stars_for(ticks, par)
+class Records:
+    """The best times on this PC: `levels` (Level.key -> {"ticks", "date"}) and `run`
+    (the best full run's {"ticks", "date"}, or None)."""
 
+    def __init__(self) -> None:
+        self.levels: dict[str, dict] = {}
+        self.run: dict | None = None
+        try:
+            data = json.loads(HIGHSCORE_FILE.read_text())
+            if isinstance(data, dict):
+                for name, r in data.get("levels", {}).items():
+                    key = OLD_NAMES.get(str(name), str(name))
+                    rec = self._rec(r)
+                    if key not in self.levels or rec["ticks"] < self.levels[key]["ticks"]:
+                        self.levels[key] = rec
+                self.run = self._rec(data["run"]) if data.get("run") else None
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            self.levels, self.run = {}, None
 
-def load_high_score() -> dict:
-    """{"score": int, "date": "YYYY-MM-DD" or ""}; zero if there's no (readable) file yet."""
-    try:
-        data = json.loads(HIGHSCORE_FILE.read_text())
-        return {"score": int(data.get("score", 0)), "date": str(data.get("date", ""))}
-    except (OSError, ValueError, TypeError, AttributeError):
-        return {"score": 0, "date": ""}
+    @staticmethod
+    def _rec(r: dict) -> dict:
+        return {"ticks": int(r["ticks"]), "date": str(r.get("date", ""))}
 
+    def record_level(self, level_key: str, ticks: int) -> bool:
+        """A win of the level with `level_key` in `ticks`: True (and saved) if it's a new best."""
+        old = self.levels.get(level_key)
+        if old is not None and old["ticks"] <= ticks:
+            return False
+        self.levels[level_key] = {"ticks": int(ticks), "date": date.today().isoformat()}
+        self.save()
+        return True
 
-def save_high_score(score: int) -> dict:
-    record = {"score": int(score), "date": date.today().isoformat()}
-    try:
-        HIGHSCORE_FILE.write_text(json.dumps(record))
-    except OSError:
-        pass  # read-only folder: keep it for this session only
-    return record
+    def record_run(self, ticks: int) -> bool:
+        """A full run of every level in `ticks` in total: True (and saved) if it's a new best."""
+        if self.run is not None and self.run["ticks"] <= ticks:
+            return False
+        self.run = {"ticks": int(ticks), "date": date.today().isoformat()}
+        self.save()
+        return True
+
+    def save(self) -> None:
+        try:
+            HIGHSCORE_FILE.write_text(json.dumps({"run": self.run, "levels": self.levels}, indent=1))
+        except OSError:
+            pass  # read-only folder: keep them for this session only

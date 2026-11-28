@@ -82,7 +82,7 @@ TUNES = {
                    "A5 - C6 - E6 - - -", "D6 - C6 - A5 - F5 -", "B5 - - - D6 - B5 -", "G#5 - - - E5 - - -"],
         "bass": "1 - - - 5 - - -", "drums": "k.......s.......", "arp": True,
     },
-    5: {  # blizzard: fast and driving, the finale
+    5: {  # blizzard: fast and driving
         "bpm": 138, "chords": "Em C D B Em C Am B",
         "melody": ["E5 - G5 - B5 - G5 E5", "E5 - G5 - C6 - B5 A5", "F#5 - A5 - D6 - C6 A5", "B5 - - - D#5 - F#5 -",
                    "E6 - D6 - B5 - G5 -", "C6 - B5 - G5 - E5 -", "A5 - C6 - E6 - C6 A5", "B5 - - - A5 - F#5 D#5"],
@@ -90,6 +90,12 @@ TUNES = {
     },
 }
 TUNES[2] = TUNES[5]  # the old rainy-green backdrop (unused) borrows the blizzard tune
+TUNES[7] = {  # volcano ridge: the last level - fastest, pounding, minor key
+    "bpm": 144, "chords": "Dm Bb Gm A Dm Bb C A",
+    "melody": ["D5 - F5 - A5 - D6 -", "C6 - Bb5 - F5 - D5 -", "G5 - Bb5 - D6 - C6 Bb5", "A5 - - - C#6 - E5 -",
+               "F5 E5 D5 - A5 - D6 -", "D6 C6 Bb5 - F5 - D5 -", "E5 - G5 - C6 - Bb5 G5", "A5 - - - E5 - C#5 -"],
+    "bass": "1 1 8 1 1 1 8 5", "drums": "kkh.s.hhkkh.s.hs", "arp": True,
+}
 
 # Off the map: the title screen's main theme and the end credits
 TUNES["title"] = {  # catchy and upbeat: the game's theme tune

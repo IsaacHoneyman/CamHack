@@ -1,5 +1,5 @@
 """Title screen (shown on launch, with the all-time high score) and the credits that roll
-after Level 5. The UI calls these while `ui.screen` is "title" or "credits"; the game
+after the last level. The UI calls these while `ui.screen` is "title" or "credits"; the game
 itself is untouched underneath.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ CREDITS: list[tuple[str, str]] = [
     ("name", "Isaac James Honeyman"),
     ("gap", ""),
     ("head", "Starring"),
-    ("name", "Pigeons, robins, seagulls, puffins, pelicans and ducks"),
+    ("name", "Pigeons, robins, seagulls, puffins, pelicans, ducks and crows"),
     ("small", "...and the cats (boo)"),
     ("gap", ""),
     ("head", "Built with"),
@@ -58,7 +58,7 @@ CREDITS: list[tuple[str, str]] = [
     ("gap", ""),
     ("head", "Thanks for playing!"),
 ]
-BIRDS = ("pigeon", "robin", "seagull", "puffin", "pelican", "duck")
+BIRDS = ("pigeon", "robin", "seagull", "puffin", "pelican", "duck", "crow")
 CREDITS_SPEED = 55.0  # pixels per second the credits scroll
 
 
@@ -93,13 +93,43 @@ def _flying_birds(ui, surface: pygame.Surface, count: int = 9, alpha: int = 255)
         surface.blit(bird, bird.get_rect(center=(int(x), int(y))))
 
 
-def _backdrop(ui, surface: pygame.Surface, shade: int) -> None:
-    """The current level's animated scenery across the whole screen, darkened."""
-    rect = surface.get_rect()
-    ui._draw_level_backdrop(surface, rect)
-    dark = pygame.Surface(rect.size, pygame.SRCALPHA)
+def _shade(surface: pygame.Surface, shade: int) -> None:
+    dark = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
     dark.fill((10, 16, 30, shade))
     surface.blit(dark, (0, 0))
+
+
+def _journey(ui) -> list[tuple]:
+    """The credits' backdrops: every level's scenery in play order, then home (the title scene)."""
+    stops = []
+    for make in ui.levels:
+        lvl = make()
+        stops.append((lvl.theme % 8, lvl.name.replace(": ", "  ·  ")))
+    return stops + [("title", "Home")]
+
+
+JOURNEY_FADE = 2.5  # seconds to crossfade from one level's scenery to the next
+
+
+def _journey_backdrop(ui, surface: pygame.Surface) -> None:
+    """Crossfade through the journey while the credits roll, captioning each place."""
+    w, h = surface.get_size()
+    stops = _journey(ui)
+    per = max(6.0, ui.credits_length / len(stops))
+    age = max(0.0, ui.elapsed - ui.credits_at)
+    i = min(len(stops) - 1, int(age // per))
+    into = age - i * per
+    ui.draw_theme(surface, surface.get_rect(), stops[i][0], scenery_only=True)
+    if i + 1 < len(stops) and into > per - JOURNEY_FADE:  # the next place fading in
+        nxt = pygame.Surface((w, h))
+        ui.draw_theme(nxt, nxt.get_rect(), stops[i + 1][0], scenery_only=True)
+        nxt.set_alpha(int(255 * (into - (per - JOURNEY_FADE)) / JOURNEY_FADE))
+        surface.blit(nxt, (0, 0))
+    _shade(surface, 120)
+    cap = stops[i + 1][1] if i + 1 < len(stops) and into > per - JOURNEY_FADE / 2 else stops[i][1]
+    label = _outlined(ui.font_title, cap, (255, 255, 255), _ui_mod().OUTLINE, 2)
+    label.set_alpha(200)
+    surface.blit(label, label.get_rect(bottomleft=(28, h - 22)))
 
 
 def _set_cursor(ui, hand: bool) -> None:
@@ -114,10 +144,40 @@ def _set_cursor(ui, hand: bool) -> None:
 
 # ---------------------------------------------------------------- title screen
 
+def _scored_levels(ui) -> list:
+    """(key, name, par) of every scored level (all but the tutorial), built once."""
+    if getattr(ui, "_scored_levels_cache", None) is None:
+        ui._scored_levels_cache = [(lvl.key, lvl.name, lvl.par_ticks) for lvl in
+                                   (make() for make in ui.levels[ui._first_real_level():])]
+    return ui._scored_levels_cache
+
+
+RUN_BOX = 92  # the big best-full-run number at the top of the best-times card
+
+
+def _title_layout(ui, w: int, h: int) -> tuple[int, int, pygame.Rect, int]:
+    """(title y, tagline y, best-times card, buttons y): stacked so it all fits any screen."""
+    title_y = int(h * 0.19)
+    tag_y = title_y + int(h * 0.11)
+    rows = len(_scored_levels(ui))
+    card = pygame.Rect(0, 0, 560, RUN_BOX + 46 + rows * 30 + 10)
+    card.midtop = (w // 2, tag_y + 26)
+    return title_y, tag_y, card, card.bottom + 28
+
+
+def _level_rows(ui, w: int, h: int) -> list[tuple[int, pygame.Rect]]:
+    """(level index, clickable row) for each level in the best-times card."""
+    card = _title_layout(ui, w, h)[2]
+    first = ui._first_real_level()
+    return [(first + k, pygame.Rect(card.x + 10, card.y + RUN_BOX + 39 + k * 30, card.w - 20, 28))
+            for k in range(len(_scored_levels(ui)))]
+
+
 def title_buttons(ui, size: tuple[int, int]) -> dict:
     m = _ui_mod()
     w, h = size
-    y, bw, gap = int(h * 0.68), 210, 18
+    y = _title_layout(ui, w, h)[3]
+    bw, gap = 210, 18
     x = w // 2 - (3 * bw + 2 * gap) // 2
     return {
         "play": m.Button(pygame.Rect(x, y, bw, 58), "Play  ▸", True, m.ACCENT_GREEN),
@@ -129,46 +189,70 @@ def title_buttons(ui, size: tuple[int, int]) -> dict:
 def draw_title(ui, surface: pygame.Surface) -> None:
     m = _ui_mod()
     w, h = surface.get_size()
-    _backdrop(ui, surface, 150)
+    ui.draw_theme(surface, surface.get_rect(), "title", scenery_only=True)  # the title's own scene
+    _shade(surface, 40)
     _flying_birds(ui, surface)
+    title_y, tag_y, card, btn_y = _title_layout(ui, w, h)
 
     bob = math.sin(ui.elapsed * 1.6) * 6
     title = _outlined(ui._big_font, "Pigeon Loss", m.ACCENT_AMBER, m.OUTLINE, 5)
     title = pygame.transform.rotozoom(title, math.sin(ui.elapsed * 0.9) * 1.5, min(1.0, (w - 80) / title.get_width()))
-    surface.blit(title, title.get_rect(center=(w // 2, int(h * 0.27 + bob))))
+    surface.blit(title, title.get_rect(center=(w // 2, int(title_y + bob))))
     tag = _outlined(ui.font_title, "A tsunami wrecked the internet. Keep the messages flying by pigeon.",
                     m.TEXT_PRIMARY, m.OUTLINE, 2)
-    surface.blit(tag, tag.get_rect(center=(w // 2, int(h * 0.40))))
+    surface.blit(tag, tag.get_rect(center=(w // 2, tag_y)))
 
-    # all-time high score
-    best = ui.high_score
-    card = pygame.Rect(0, 0, 440, 110)
-    card.center = (w // 2, int(h * 0.53))
+    # Best times: the fewest ticks each level has been finished in on this PC
     m.draw_cartoon_panel(surface, card, bg=m.PANEL_BG, radius=16, shadow_offset=5)
     pygame.draw.rect(surface, m.ACCENT_AMBER, card.inflate(-6, -6), width=3, border_radius=13)
-    label = ui.font_heading.render("ALL-TIME HIGH SCORE", True, m.ACCENT_AMBER)
-    surface.blit(label, label.get_rect(center=(card.centerx, card.y + 22)))
-    if best["score"]:
-        pulse = 1 + 0.04 * math.sin(ui.elapsed * 3)
-        num = _outlined(ui.font_huge, f"{best['score']:,}", (255, 255, 255), m.OUTLINE, 3)
+    # The big one: the best full run (every level in one go)
+    run = ui.records.run
+    n_levels = len(_scored_levels(ui))
+    head = ui.font_heading.render(f"BEST FULL RUN  (Levels 1-{n_levels} in one go)", True, m.ACCENT_AMBER)
+    surface.blit(head, head.get_rect(center=(card.centerx, card.y + 20)))
+    if run:
+        pulse = 1 + 0.03 * math.sin(ui.elapsed * 3)
+        num = _outlined(ui.font_huge, f"{run['ticks']} ticks", (255, 255, 255), m.OUTLINE, 3)
         num = pygame.transform.rotozoom(num, 0, pulse)
-        surface.blit(num, num.get_rect(center=(card.centerx, card.y + 60)))
-        if best["date"]:
-            d = ui.font_small.render(f"set {best['date']}", True, m.TEXT_DIM)
-            surface.blit(d, d.get_rect(center=(card.centerx, card.bottom - 13)))
+        surface.blit(num, num.get_rect(center=(card.centerx, card.y + 58)))
     else:
-        none = ui.font_title.render("No high score yet - be the first!", True, m.TEXT_MUTED)
-        surface.blit(none, none.get_rect(center=(card.centerx, card.y + 62)))
-
+        none = ui.font_title.render(f"None yet - finish all {n_levels} in one go!", True, m.TEXT_MUTED)
+        surface.blit(none, none.get_rect(center=(card.centerx, card.y + 56)))
+    pygame.draw.line(surface, m.PANEL_BORDER, (card.x + 20, card.y + RUN_BOX - 4), (card.right - 20, card.y + RUN_BOX - 4), 2)
+    label = ui.font_heading.render("EACH LEVEL  (fewest ticks)  ·  click one to play it on its own", True, m.ACCENT_AMBER)
+    surface.blit(label, label.get_rect(center=(card.centerx, card.y + RUN_BOX + 18)))
+    y = card.y + RUN_BOX + 42
     mouse = pygame.mouse.get_pos()
+    rows = _level_rows(ui, w, h)
+    for (key, name, par), (_, row) in zip(_scored_levels(ui), rows):
+        if row.collidepoint(mouse):  # hovered: light it up, with a play arrow
+            pygame.draw.rect(surface, (52, 76, 112), row, border_radius=8)
+            pygame.draw.rect(surface, m.ACCENT_GREEN, row, width=2, border_radius=8)
+            arrow = ui.font_body.render("▶", True, m.ACCENT_GREEN)
+            surface.blit(arrow, arrow.get_rect(midleft=(row.x + 4, row.centery)))
+        rec = ui.records.levels.get(key)
+        number, _, title_text = name.partition(": ")
+        surface.blit(ui.font_body.render(number.replace("Level ", "Level  "), True, m.TEXT_DIM), (card.x + 32, y + 4))
+        surface.blit(ui.font_title.render(title_text or name, True, m.TEXT_PRIMARY), (card.x + 110, y))
+        if rec is None:
+            t = ui.font_body.render("not finished yet", True, m.TEXT_DIM)
+            surface.blit(t, t.get_rect(midright=(card.right - 22, y + 12)))
+        else:
+            stars = 3 if rec["ticks"] <= par else 2 if rec["ticks"] <= par * 1.5 else 1
+            for k in range(3):
+                m.draw_fancy_star(surface, (card.right - 70 + k * 22, y + 12), 10, k < stars)
+            t = ui.font_title.render(f"{rec['ticks']} ticks", True, (255, 255, 255))
+            surface.blit(t, t.get_rect(midright=(card.right - 96, y + 12)))
+        y += 30
+
     btns = title_buttons(ui, (w, h))
     for b in btns.values():
         b.draw(surface, ui.font_title, b.rect.collidepoint(mouse))
-    hint = ui.font_body.render("Play = Levels 1-5, scored as one run   ·   Enter play   ·   T tutorial   ·   "
-                               "C credits   ·   Esc quit",
-                               True, m.TEXT_MUTED)
-    surface.blit(hint, hint.get_rect(center=(w // 2, int(h * 0.68) + 92)))
-    _set_cursor(ui, any(b.rect.collidepoint(mouse) for b in btns.values()))
+    hint = ui.font_body.render(f"Play = all {len(_scored_levels(ui))} in a row (a full run)   ·   or click a level above to play it "
+                               "on its own   ·   T tutorial   ·   C credits   ·   Esc quit", True, m.TEXT_MUTED)
+    surface.blit(hint, hint.get_rect(center=(w // 2, btn_y + 88)))
+    _set_cursor(ui, any(b.rect.collidepoint(mouse) for b in btns.values())
+                or any(r.collidepoint(mouse) for _, r in rows))
 
 
 def title_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
@@ -177,6 +261,11 @@ def title_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
         for key, b in title_buttons(ui, size).items():
             if b.rect.collidepoint(event.pos):
                 choice = key
+        for index, row in _level_rows(ui, *size):  # a level row: play just that level
+            if row.collidepoint(event.pos):
+                ui.sfx.play("click")
+                ui.start_solo(index)
+                return
     elif event.type == pygame.KEYDOWN:
         if event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_p):
             choice = "play"
@@ -204,15 +293,20 @@ def _credits_lines(ui) -> list[tuple[pygame.Surface | None, int]]:
 
     add(_outlined(ui._big_font, "Pigeon Loss", m.ACCENT_AMBER, m.OUTLINE, 5), 30)
     if ui.credits_from_title:  # just the credits: no run was played
-        add(ui.font_title.render(f"All-time high score: {ui.high_score['score']:,}", True, m.TEXT_MUTED), 60)
+        lines.append((None, 40))
     else:
         add(_outlined(ui.font_big, "The coast is connected!", m.TEXT_PRIMARY, m.OUTLINE, 3), 40)
         add(ui.font_heading.render("YOUR RUN", True, m.ACCENT_AMBER), 8)
-        add(_outlined(ui.font_huge, f"{ui.run_total:,} points", (255, 255, 255), m.OUTLINE, 3), 8)
-        if ui.new_high:
-            add(_outlined(ui.font_big, "NEW HIGH SCORE!", m.ACCENT_GREEN, m.OUTLINE, 3), 60)
+        add(_outlined(ui.font_huge, f"{ui.run_total} ticks", (255, 255, 255), m.OUTLINE, 3), 8)
+        if ui.new_best_run:
+            add(_outlined(ui.font_big, "NEW BEST FULL RUN!", m.ACCENT_GREEN, m.OUTLINE, 3), 14)
+        elif ui.records.run:
+            add(ui.font_title.render(f"Best full run: {ui.records.run['ticks']} ticks", True, m.TEXT_MUTED), 14)
+        n = ui.run_new_bests
+        if n:
+            add(ui.font_title.render(f"...and {n} new best level time{'s' if n != 1 else ''}!", True, m.ACCENT_GREEN), 60)
         else:
-            add(ui.font_title.render(f"All-time high score: {ui.high_score['score']:,}", True, m.TEXT_MUTED), 60)
+            lines.append((None, 50))
     for kind, text in CREDITS:
         if kind == "gap":
             lines.append((None, 34))
@@ -228,10 +322,11 @@ def _credits_lines(ui) -> list[tuple[pygame.Surface | None, int]]:
 def draw_credits(ui, surface: pygame.Surface) -> None:
     m = _ui_mod()
     w, h = surface.get_size()
-    _backdrop(ui, surface, 200)
-    _flying_birds(ui, surface, 6, alpha=150)
     lines = _credits_lines(ui)
     total = sum(hgt for _, hgt in lines)
+    ui.credits_length = (h + 20 + total) / CREDITS_SPEED  # how long the roll takes to go by
+    _journey_backdrop(ui, surface)
+    _flying_birds(ui, surface, 6, alpha=170)
     age = ui.elapsed - ui.credits_at
     y = h + 20 - age * CREDITS_SPEED
     for surf, hgt in lines:
@@ -251,7 +346,7 @@ def credits_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
     if ui.elapsed - ui.credits_at < 1.0:
         return  # don't let the click that finished the level skip the credits
     if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1) or (
-            event.type == pygame.KEYDOWN and (event.key in (pygame.K_RETURN, pygame.K_SPACE)
+            event.type == pygame.KEYDOWN and (event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_ESCAPE)
                                               or (event.key == pygame.K_m and event.mod & pygame.KMOD_CTRL))):
         ui.sfx.play("click")
         ui.screen = "title"

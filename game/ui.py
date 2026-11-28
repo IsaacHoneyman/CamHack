@@ -12,7 +12,7 @@ from game.sfx import Sfx
 from game.sprites import CartoonSpriteBank
 from game.tutorial import Tutorial
 from game import screens
-from scoring import level_score, load_high_score, save_high_score
+from scoring import Records
 from node import Node
 from packet import Packet
 
@@ -92,9 +92,12 @@ BUTTON_TIPS = {
     "set_vol_minus": ("Quieter", "Turn the sound effects and music down."),
     "set_vol_plus": ("Louder", "Turn the sound effects and music up."),
     "set_restart": ("Restart level", "Start this level again."),
-    "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title screen. Your current run is discarded."),
+    "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title. The level you're on is lost (only finished "
+                                              "levels get a best time; Ctrl+S skips don't)."),
     "replay": ("Replay  (R)", "Play this level again."),
-    "next": ("Next level  (N)", "On to the next level."),
+    "next": ("Next  (N)", "On to the next level (or, for a level played on its own, back to the menu)."),
+    "draw_cancel": ("Cancel this route  (Esc)", "Stop drawing it. Right-click does the same."),
+    "draw_undo": ("Undo last stop  (Backspace)", "Take back the last person you clicked."),
     "delete": ("Delete route  (Delete or X)", "Removes this route. Pigeons already flying on it carry on."),
 }
 ROUTE_POPUP_KEYS = ("route_minus", "route_plus", "route_send", "delete")
@@ -151,6 +154,28 @@ def draw_star(surface: pygame.Surface, centre: tuple[float, float], r: float,
         pts.append((cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
     pygame.draw.polygon(surface, fill, pts)
     pygame.draw.polygon(surface, outline, pts, 3)
+
+
+def _star_points(cx: float, cy: float, r: float, inner: float = 0.47, spin: float = 0.0) -> list:
+    return [(cx + math.cos(-math.pi / 2 + spin + k * math.pi / 5) * (r if k % 2 == 0 else r * inner),
+             cy + math.sin(-math.pi / 2 + spin + k * math.pi / 5) * (r if k % 2 == 0 else r * inner))
+            for k in range(10)]
+
+
+def draw_fancy_star(surface: pygame.Surface, centre: tuple[float, float], r: float, filled: bool,
+                    spin: float = 0.0) -> None:
+    """A cartoon star: drop shadow, two-tone gold (or dark slate when not earned) and a
+    thick outline."""
+    if r < 2:
+        return
+    cx, cy = centre
+    shadow = pygame.Surface((int(r * 3), int(r * 3)), pygame.SRCALPHA)
+    pygame.draw.polygon(shadow, (0, 0, 0, 90), _star_points(r * 1.5 + r * 0.08, r * 1.5 + r * 0.14, r, spin=spin))
+    surface.blit(shadow, (cx - r * 1.5, cy - r * 1.5))
+    rim, body = ((236, 150, 30), (255, 206, 64)) if filled else ((44, 56, 80), (64, 80, 108))
+    pygame.draw.polygon(surface, rim, _star_points(cx, cy, r, spin=spin))
+    pygame.draw.polygon(surface, body, _star_points(cx, cy - r * 0.04, r * 0.8, spin=spin))
+    pygame.draw.polygon(surface, OUTLINE, _star_points(cx, cy, r, spin=spin), max(2, int(r * 0.12)))
 
 
 def draw_dashed_line(surface, colour, a, b, width=2, dash=10, gap=7, offset=0.0) -> None:
@@ -244,16 +269,18 @@ class NetworkGameUI:
         self.music = Music(self.sfx)  # a looping 8-bit tune per level backdrop
         self.elapsed = 0.0
         self._sea_cache: tuple | None = None
-        self._park_cache: tuple | None = None
-        self._backdrop_cache: tuple | None = None  # beach / storm levels
-        self.screen = "title"        # "title" (launch), "game", "credits" (after Level 5)
+        self._scenes: dict[tuple, tuple] = {}  # rendered backdrops: (theme, size, level or None) -> (base, extra)
+        self._scenery_only = False              # rendering for the title / credits: no network
+        self.screen = "title"        # "title" (launch), "game", "credits" (after the last level)
         self.settings_open = False   # the top-bar Settings menu is showing
         self._menu_confirm_at = -99.0  # "Return to menu" clicked once: click again to confirm
-        self.high_score = load_high_score()   # {"score", "date"}: best run total ever
-        self.run_scores: dict[int, int] = {}  # level index -> best score this run (Levels 1-5)
-        self.new_high = False        # this run has set a new all-time high score
+        self.records = Records()              # best times on this PC: per level, and the best full run
+        self.run_ticks: dict[int, int] = {}   # level index -> fewest ticks this run
+        self.run_new_bests = 0                # new best times set this run
         self.credits_at = 0.0
         self.credits_from_title = False   # credits opened from the title: no run score to show
+        self.solo = False                 # playing one level on its own (not a full run)
+        self.credits_length = 60.0        # seconds the credits take to roll by (set while drawing)
         self.reset_level(0)
 
     # ------------------------------------------------------------------ state
@@ -263,9 +290,10 @@ class NetworkGameUI:
         if index is not None:
             self.level_index = index
             if index == self._first_real_level() and prev != index:
-                self.run_scores, self.new_high = {}, False  # Level 1 from elsewhere: a new run
-        self._skipped = False     # Ctrl+S'd: no score for this level
-        self.last_score: int | None = None
+                self.run_ticks, self.run_new_bests = {}, 0  # Level 1 from elsewhere: a new run
+        self._skipped = False     # Ctrl+S'd: not timed
+        self.new_best = False     # this win beat the level's best time
+        self.new_best_run = False  # ...and finished a full run faster than ever
         self.level = self.levels[self.level_index]()
         random.seed(2026 if self.level.tutorial else None)  # the tutorial plays out the same every time
         self.sim = self.level.new_simulation()
@@ -282,6 +310,9 @@ class NetworkGameUI:
         self.selected_edge: Edge | None = None
         self.drag: dict | None = None            # dragging a route line to reroute it
         self.reboot_mode = False                 # armed by R: next person clicked gets rebooted
+        self.wake_choice: tuple | None = None    # (sleeper, options): picking which route to wake them by
+        self._wake_card: pygame.Rect | None = None
+        self._wake_hover: int | None = None
         self.halt_mode = False                   # armed by H: next person clicked holds for a step
         self.hover_lane: tuple | None = None     # (plan, leg, hop) under the mouse
         self.hover_cat: Edge | None = None
@@ -339,24 +370,41 @@ class NetworkGameUI:
         self.music.play(self.level.theme if value == "game" and hasattr(self, "level") else value)
 
     def next_level(self) -> None:
+        """The win card's Next button / N: in a full run, on to the next level (credits
+        after the last level); a level played on its own goes back to the menu."""
+        if self.solo:
+            self.return_to_menu()
+            return
         nxt = self.level_index + 1
-        if nxt >= len(self.levels):  # finished Level 5: roll the credits
+        if nxt >= len(self.levels):  # finished the last level: roll the credits
             self.show_credits()
             return
         self.reset_level(nxt)
 
     @property
     def run_total(self) -> int:
-        return sum(self.run_scores.values())
+        """Ticks this run took over the levels finished in it."""
+        return sum(self.run_ticks.values())
 
     def start_from_title(self, tutorial: bool) -> None:
         """Title screen's Play (a fresh run from Level 1) or Tutorial."""
-        self.run_scores, self.new_high = {}, False
+        self.solo = False
+        self.run_ticks, self.run_new_bests = {}, 0
         self.reset_level(0 if tutorial else self._first_real_level())
         self.screen = "game"
 
+    def start_solo(self, index: int) -> None:
+        """Play one level on its own (a title screen row, or the number keys): its best time
+        counts, but it isn't part of a full run."""
+        self.solo = True
+        self.run_ticks, self.run_new_bests = {}, 0
+        self.reset_level(index)
+        self.screen = "game"
+        self.status_message = (f"Playing {self.level.name} on its own: its best time counts, "
+                               "but it isn't part of a full run.")
+
     def show_credits(self, from_title: bool = False) -> None:
-        """Roll the credits: after finishing Level 5 (with the run's score first), or from
+        """Roll the credits: after finishing the last level (the run's ticks first), or from
         the title screen's Credits button (just the credits)."""
         self.credits_from_title = from_title
         self.screen = "credits"
@@ -383,6 +431,8 @@ class NetworkGameUI:
     @property
     def stars(self) -> int:
         par = self.level.par_ticks
+        if par is None:  # the tutorial: no par, no stars
+            return 0
         if self.sim.tick <= par:
             return 3
         if self.sim.tick <= par * 1.5:
@@ -581,10 +631,11 @@ class NetworkGameUI:
             self.sfx.play("save")
             self.status_message = (
                 f"Way back for the acks: click {node.name} again to come back the same way, "
-                f"or click people to choose a different way home."
+                f"or click people to choose a different way home. (Esc cancels.)"
             )
         else:
-            self.status_message = f"Route goes via {node.name}. Click more stops, or {self._hq_names()} to finish."
+            self.status_message = (f"Route goes via {node.name}. Click more stops, or {self._hq_names()} to "
+                                   "finish. (Esc cancels, Backspace undoes.)")
 
     def _click_back(self, node: Node) -> None:
         path = self.ack_draw_route
@@ -942,8 +993,9 @@ class NetworkGameUI:
             "Awaken: click someone asleep to send them a wake-up pigeon (R or right-click to cancel)."
             if self.reboot_mode else "Awaken cancelled.")
 
-    def reboot(self, node: Node) -> None:
-        """Send a reboot pigeon to `node` (reboot mode's click)."""
+    def reboot(self, node: Node, path: list[Node] | None = None) -> None:
+        """Send a wake-up pigeon to `node` (awaken mode's click). With several of your
+        routes passing them and no `path` given, a little card asks which way to send it."""
         if self._tutorial_blocks("reboot", node):
             return  # stays armed, so they can click the right person
         # Mistakes leave awaken mode armed, so the right person can be clicked next
@@ -956,11 +1008,18 @@ class NetworkGameUI:
         if node.reboot_pending:
             self._error(f"A wake-up pigeon is already on its way to {node.name}.")
             return
-        path = self.reboot_path(node)
         if path is None:
-            self._error(f"No route goes through {node.name}. Wake-up pigeons fly down your routes: "
-                        "draw or drag one through them.")
-            return
+            options = self.reboot_options(node)
+            if not options:
+                self._error(f"No route goes through {node.name}. Wake-up pigeons fly down your routes: "
+                            "draw or drag one through them.")
+                return
+            if len(options) > 1:  # several ways to get there: the player picks
+                self.wake_choice = (node, options)
+                self.status_message = f"Which way should the wake-up pigeon fly to {node.name}? Pick a route."
+                return
+            path = options[0][1]
+        self.wake_choice = None
         sleeper = next((n for n in path[1:-1] if n.is_down), None)
         if sleeper is not None:
             self._error(f"{sleeper.name} is asleep on the way to {node.name}: awaken {sleeper.name} first.")
@@ -974,17 +1033,76 @@ class NetworkGameUI:
             "works when it gets there. Step to fly it."
         )
 
-    def reboot_path(self, node: Node) -> list[Node] | None:
-        """How a reboot pigeon gets to `node`: along one of your routes that passes them
-        (a way out, or an ACK way back flown backwards), fewest sleepers then fewest hops."""
-        options = []
-        for plan in self.plans:
-            for path in (plan.nodes, plan.back_nodes[::-1]):
+    def reboot_options(self, node: Node) -> list[tuple[str, list[Node], RoutePlan]]:
+        """Every way a wake-up pigeon can fly to `node` down one of your routes: (label,
+        path from You, route). A route's way out, and its own ACK way back flown backwards."""
+        options, seen = [], set()
+        for k, plan in enumerate(self.plans):
+            legs = [(f"Route {k + 1}", plan.nodes)]
+            if plan.ack_route is not None:
+                legs.append((f"Route {k + 1} ACK way", plan.back_nodes[::-1]))
+            for label, path in legs:
                 if node in path:
-                    options.append(path[: path.index(node) + 1])
+                    way = path[: path.index(node) + 1]
+                    if tuple(way) not in seen:
+                        seen.add(tuple(way))
+                        options.append((label, way, plan))
+        return options
+
+    def reboot_path(self, node: Node) -> list[Node] | None:
+        """The best way to `node`, for hints: fewest sleepers on the way, then fewest hops."""
+        options = self.reboot_options(node)
         if not options:
             return None
-        return min(options, key=lambda p: (sum(1 for n in p[1:-1] if n.is_down), len(p)))
+        return min((p for _, p, _ in options), key=lambda p: (sum(1 for n in p[1:-1] if n.is_down), len(p)))
+
+    def _wake_buttons(self, vp: pygame.Rect) -> dict[str, Button]:
+        """The "wake X via ..." card's buttons, next to the sleeper."""
+        self._wake_card = None
+        if not self.wake_choice or self.over:
+            return {}
+        node, options = self.wake_choice
+        nx, ny = self.node_pos(node, vp)
+        labels = [f"{label}  ·  {len(path) - 1} hop{'s' if len(path) != 2 else ''}" for label, path, _ in options]
+        bw = max(self.font_body.size(t)[0] for t in labels) + 34
+        card = pygame.Rect(0, 0, bw + 24, 44 + len(options) * 38 + 36)
+        card.midbottom = (int(nx), int(ny) - 96)
+        if card.top < vp.top + 8:
+            card.midtop = (int(nx), int(ny) + 50)
+        card.clamp_ip(vp.inflate(-10, -10))
+        self._wake_card = card
+        btns = {}
+        for k, ((label, path, plan), text) in enumerate(zip(options, labels)):
+            asleep_on_way = any(n.is_down for n in path[1:-1])
+            btns[f"wake_{k}"] = Button(pygame.Rect(card.x + 12, card.y + 38 + k * 38, bw, 32),
+                                       text + ("  (someone asleep)" if asleep_on_way else ""),
+                                       not asleep_on_way, plan.colour)
+        btns["wake_cancel"] = Button(pygame.Rect(card.x + 12, card.bottom - 40, bw, 28), "Cancel", True, ACCENT_RED)
+        return btns
+
+    def _draw_wake_card(self, surface: pygame.Surface, btns: dict, mouse) -> None:
+        if self._wake_card is None or not self.wake_choice:
+            return
+        node = self.wake_choice[0]
+        card = self._wake_card
+        draw_cartoon_panel(surface, card, bg=PANEL_BG, radius=12, shadow_offset=4)
+        pygame.draw.rect(surface, ACCENT_AMBER, card, width=3, border_radius=12)
+        title = self.font_heading.render(f"Wake {node.name} via...", True, ACCENT_AMBER)
+        surface.blit(title, (card.x + 14, card.y + 12))
+        for key, b in btns.items():
+            if key.startswith("wake_"):
+                b.draw(surface, self.font_body, b.rect.collidepoint(mouse))
+
+    def _draw_wake_preview(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
+        """While choosing, the hovered option's path traced in amber on the map."""
+        if not self.wake_choice or self._wake_hover is None:
+            return
+        _, options = self.wake_choice
+        path = options[self._wake_hover][1]
+        for a, b in zip(path, path[1:]):
+            p0, p1 = self.node_pos(a, vp), self.node_pos(b, vp)
+            pygame.draw.line(surface, OUTLINE, p0, p1, 12)
+            draw_dashed_line(surface, ACCENT_AMBER, p0, p1, 7, dash=14, gap=6, offset=self.elapsed * 50)
 
     def step(self) -> None:
         """Advance one tick (two in sigeon pex mode)."""
@@ -1076,11 +1194,15 @@ class NetworkGameUI:
         self.over = True
         self.won_at = self.elapsed
         if not self.level.tutorial:  # score it, and keep the all-time high score up to date
-            self.last_score = 0 if self._skipped else level_score(self.sim.tick, self.level.par_ticks)
-            self.run_scores[self.level_index] = max(self.run_scores.get(self.level_index, 0), self.last_score)
-            if self.run_total > self.high_score["score"]:
-                self.high_score = save_high_score(self.run_total)
-                self.new_high = True
+            if not self._skipped:  # time it, and keep the level's best time up to date
+                ticks = self.sim.tick
+                self.run_ticks[self.level_index] = min(self.run_ticks.get(self.level_index, ticks), ticks)
+                self.new_best = self.records.record_level(self.level.key, ticks)
+                self.run_new_bests += self.new_best
+                scored = range(self._first_real_level(), len(self.levels))
+                if (not self.solo and self.level_index == len(self.levels) - 1
+                        and all(i in self.run_ticks for i in scored)):
+                    self.new_best_run = self.records.record_run(self.run_total)  # every level in one go
         self.confetti = []
         self.music.duck()  # let the fanfare through
         self.sfx.play("win")
@@ -1090,7 +1212,7 @@ class NetworkGameUI:
         if self.over:
             return
         self.sim.force_win()
-        self.status_message = "Level skipped (Ctrl+S): no score for this one."
+        self.status_message = "Level skipped (Ctrl+S): skips aren't timed, so no best time for this one."
         self._skipped = True
         self._win()
 
@@ -1116,13 +1238,19 @@ class NetworkGameUI:
             btns[key] = Button(pygame.Rect(x, y, w, 36), label, enabled, accent)
             x -= 8
         btns.update(self._route_popup(self.layout_rects(*size)[1]))
+        btns.update(self._wake_buttons(self.layout_rects(*size)[1]))
+        drawing = self.drawing_back or len(self.route) > 1
+        if drawing and not self.over and (self.tutorial is None or self.tutorial.blocked("undo") is None):
+            vp = self.layout_rects(*size)[1]  # while drawing: a way out, right there on the map
+            btns["draw_cancel"] = Button(pygame.Rect(vp.x + 14, vp.y + 14, 160, 36), "✕ Cancel  (Esc)", True, ACCENT_RED)
+            btns["draw_undo"] = Button(pygame.Rect(vp.x + 182, vp.y + 14, 210, 36), "↶ Undo  (Backspace)", True, ACCENT_BLUE)
         if self.settings_open:
             btns.update(self._settings_buttons(btns["settings"].rect))
         if self.over:
             w, h = size
             last = self.level_index + 1 >= len(self.levels)
             btns["next"] = Button(pygame.Rect(w // 2 + 8, h // 2 + 96, 210, 46),
-                                  "Credits  ▸" if last else "Next Level  →", True, ACCENT_GREEN)
+                                  "Menu  ▸" if self.solo else "Credits  ▸" if last else "Next Level  →", True, ACCENT_GREEN)
             btns["replay"] = Button(pygame.Rect(w // 2 - 218, h // 2 + 96, 210, 46), "Replay (R)", True, ACCENT_BLUE)
         return btns
 
@@ -1145,13 +1273,36 @@ class NetworkGameUI:
             "set_vol_plus": Button(pygame.Rect(p.right - 16 - 30, p.y + 84, 30, 30), "+", snd and not self.sfx.muted),
             "set_restart": Button(pygame.Rect(x, p.y + 130, w, 34), "Restart level", True, ACCENT_BLUE),
             "set_menu": Button(pygame.Rect(x, p.y + 172, w, 34),
-                               "Sure? Your run is lost - click again" if confirming else "Return to menu",
+                               "Sure? This level is lost - click again" if confirming else "Return to menu",
                                True, ACCENT_RED),
         }
 
+    def escape(self) -> None:
+        """Esc backs out of whatever's going on, one thing at a time: Settings, the "wake
+        via" card, awaken / halt mode, a dragged line, drawing a route, a picked route.
+        With nothing to back out of it opens Settings (which has Return to menu)."""
+        if self.settings_open:
+            self.settings_open = False
+        elif self.wake_choice:
+            self.wake_choice = None
+            self.status_message = "Awaken cancelled."
+        elif self.reboot_mode:
+            self.toggle_reboot_mode()
+        elif self.halt_mode:
+            self.toggle_halt_mode()
+        elif self.drag is not None:
+            self.drag = None
+        elif self.drawing_back or len(self.route) > 1:
+            self.cancel_draft()
+        elif self.selected_plan is not None:
+            self.selected_plan = None
+        else:
+            self.settings_open = True
+            self._menu_confirm_at = -99.0
+
     def return_to_menu(self) -> None:
         """Back to the title screen; the current run (its scores) is thrown away."""
-        self.run_scores, self.new_high = {}, False
+        self.run_ticks, self.run_new_bests = {}, 0
         self.settings_open = False
         self._menu_confirm_at = -99.0
         self.reboot_mode = self.halt_mode = False
@@ -1322,6 +1473,11 @@ class NetworkGameUI:
                     self.tutorial.next_pressed()
                     return
             clicked = next((k for k, b in btns.items() if b.rect.collidepoint(event.pos)), None)
+            if self.wake_choice and not (clicked or "").startswith("wake_"):
+                self.wake_choice = None  # clicked away from the "wake via" card: never mind
+                if not (self._wake_card and self._wake_card.collidepoint(event.pos)):
+                    self.status_message = "Awaken cancelled."
+                return
             if self.settings_open and clicked not in SETTINGS_KEYS + ("settings",):
                 if not self._settings_panel(btns["settings"].rect).collidepoint(event.pos):
                     self.settings_open = False  # clicked away: close the menu, nothing else
@@ -1363,6 +1519,10 @@ class NetworkGameUI:
             if self.drag is not None:
                 self.drag = None  # right-click aborts a drag
                 return
+            if self.wake_choice:
+                self.wake_choice = None
+                self.status_message = "Awaken cancelled."
+                return
             if self.reboot_mode:
                 self.toggle_reboot_mode()
                 return
@@ -1380,6 +1540,9 @@ class NetworkGameUI:
             if key == pygame.K_m and event.mod & pygame.KMOD_CTRL:
                 self.return_to_menu()
                 return
+            if key == pygame.K_ESCAPE:
+                self.escape()
+                return
             if key == pygame.K_m:
                 self._press("sound")
             elif key == pygame.K_r and self.over:
@@ -1387,7 +1550,7 @@ class NetworkGameUI:
             elif key == pygame.K_n and self.over:
                 self.next_level()
             elif pygame.K_1 <= key <= pygame.K_9 and key - pygame.K_1 + self._first_real_level() < len(self.levels):
-                self.reset_level(key - pygame.K_1 + self._first_real_level())
+                self.start_solo(key - pygame.K_1 + self._first_real_level())  # a jump: played on its own
             elif key in (pygame.K_0, pygame.K_t) and self._first_real_level():
                 self.reset_level(0)
             elif self.over:
@@ -1444,6 +1607,17 @@ class NetworkGameUI:
             self.remove_plan(self.selected_plan)
         elif key in ("route_minus", "route_plus") and self.selected_plan in self.plans:
             self.change_plan_count(self.selected_plan, 1 if key == "route_plus" else -1)
+        elif key.startswith("wake_") and self.wake_choice:
+            node, options = self.wake_choice
+            self.wake_choice = None
+            if key != "wake_cancel":
+                self.reboot(node, options[int(key[5:])][1])
+            else:
+                self.status_message = "Awaken cancelled."
+        elif key == "draw_cancel":
+            self.cancel_draft()
+        elif key == "draw_undo":
+            self.undo()
         elif key == "route_send" and self.selected_plan in self.plans:
             self.send_all(only=self.selected_plan)
         elif key == "next":
@@ -1588,10 +1762,16 @@ class NetworkGameUI:
         top_bar, viewport = self.layout_rects(*size)
         btns = self.buttons(top_bar, size)
         mouse_pos = pygame.mouse.get_pos()
+        self._wake_hover = next((int(k[5:]) for k, b in btns.items()
+                                 if k.startswith("wake_") and k != "wake_cancel" and b.rect.collidepoint(mouse_pos)), None)
 
         self._draw_top_bar(surface, top_bar, btns, mouse_pos)
         self._draw_viewport(surface, viewport)
         self._draw_route_popup(surface, btns, mouse_pos)
+        self._draw_wake_card(surface, btns, mouse_pos)
+        for key in ("draw_cancel", "draw_undo"):
+            if key in btns:
+                btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
         self._draw_level_intro(surface, viewport)
         self._tut_card_rect = None
         if self.tutorial is not None and not self.over:
@@ -1757,6 +1937,7 @@ class NetworkGameUI:
         self._draw_plan_lanes(surface, vp)
         self._segs = self._lane_segments(vp)
         self._draw_cat_danger(surface, vp)
+        self._draw_wake_preview(surface, vp)
         self._draw_drag(surface, vp, under=True)
         self._draw_preview(surface, vp)
         if self.drawing_back:
@@ -1803,22 +1984,33 @@ class NetworkGameUI:
             if art is not None:
                 surface.blit(art, rect.topleft)
                 return
-        theme = self.level.theme % 7
-        if theme == 0:
-            self._draw_park_backdrop(surface, rect)
-            return
+        self.draw_theme(surface, rect, self.level.theme % 8)
+
+    def draw_theme(self, surface: pygame.Surface, rect: pygame.Rect, theme, scenery_only: bool = False) -> None:
+        """Draw backdrop `theme` (a Level.theme, or "title") into `rect`. With `scenery_only`
+        it's laid out with no network to keep clear of (the title screen and the credits);
+        otherwise around the current level's people and links. Cached per theme and size."""
         render, animate = {
+            0: (self._render_park, self._animate_park),
             1: (self._render_beach, self._animate_beach),
             2: (self._render_storm, self._animate_storm),   # rainy town green (no level uses it now)
             3: (self._render_port, self._animate_port),
             4: (self._render_flood, self._animate_flood),
             5: (self._render_blizzard, self._animate_blizzard),
             6: (self._render_chalkboard, self._animate_chalkboard),
+            7: (self._render_volcano, self._animate_volcano),
+            "title": (self._render_title_scene, self._animate_title_scene),
         }[theme]
-        key = (rect.size, id(self.level), theme)
-        if self._backdrop_cache is None or self._backdrop_cache[0] != key:
-            self._backdrop_cache = (key, *render(rect))
-        _, base, extra = self._backdrop_cache
+        key = (theme, rect.size, None if scenery_only else id(self.level))
+        if key not in self._scenes:
+            if len(self._scenes) >= 12:
+                self._scenes.clear()
+            self._scenery_only = scenery_only
+            try:
+                self._scenes[key] = render(rect)
+            finally:
+                self._scenery_only = False
+        base, extra = self._scenes[key]
         surface.blit(base, rect.topleft)
         animate(surface, rect, extra)
 
@@ -1826,6 +2018,8 @@ class NetworkGameUI:
         """Distance from a local point to the nearest person (minus their footprint)
         or link, so scenery can stay out of the way of the network."""
         vp = rect.inflate(4, 4)
+        if self._scenery_only:  # title / credits: no network to keep clear of
+            return lambda x, y: 1e9
         nodes = [(x - rect.x, y - rect.y)
                  for x, y in (self.node_pos(n, vp) for n in self.level.graph.nodes.values())]
         segs = []
@@ -1974,7 +2168,7 @@ class NetworkGameUI:
                 pygame.draw.line(surface, (220, 244, 255), (x, y), (x + 10, y), 2)
 
     def _render_blizzard(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 5 (Storm Front): a snowed-in mountain pass in a blizzard. Snowdrifts,
+        """Level 5 (Blizzard Pass): a snowed-in mountain pass in a blizzard. Snowdrifts,
         frozen ponds, rocks and snowy pines; snow drives across it sideways."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
@@ -2167,6 +2361,87 @@ class NetworkGameUI:
             x = rect.x + (x0 + math.sin(t * 0.5 + phase) * 14) % rect.w
             y = rect.y + (y0 + t * speed) % rect.h
             pygame.draw.circle(surface, (214, 226, 214), (x, y), 1)
+
+    def _render_volcano(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Level 6 (Volcano Ridge): dark basalt with glowing cracks, lava pools, rocks lit
+        orange from below and smoking vents (smoke, bubbles and embers move each frame)."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"volcano-{w}x{h}")
+        clearance = self._backdrop_clearance(rect)
+
+        for y in range(h):  # basalt, a little warmer towards the bottom
+            pygame.draw.line(surf, lerp_colour((46, 38, 44), (58, 40, 40), y / max(1, h - 1)), (0, y), (w, y))
+        for _ in range(w * h // 260):  # grit
+            x, y = int(rng.uniform(0, w)), int(rng.uniform(0, h))
+            surf.set_at((x, y), (70, 58, 62) if rng.random() < 0.6 else (34, 28, 32))
+        glow = pygame.Surface((w, h), pygame.SRCALPHA)
+        for _ in range(max(10, w * h // 26000)):  # cracks glowing through the rock
+            x, y = rng.uniform(0, w), rng.uniform(0, h)
+            pts = [(x, y)]
+            for _ in range(rng.randint(3, 6)):
+                x += rng.uniform(-40, 40)
+                y += rng.uniform(-28, 28)
+                pts.append((x, y))
+            pygame.draw.lines(glow, (255, 110, 40, 60), False, pts, 6)
+            pygame.draw.lines(glow, (255, 170, 70, 170), False, pts, 2)
+        surf.blit(glow, (0, 0))
+
+        taken: list = []
+        pools = self._scatter(rng, w, h, max(3, w * h // 120000), (26, 46), clearance, taken,
+                              lambda x, y, r: [(x, y, r * 1.1 + 8)])
+        vents = self._scatter(rng, w, h, max(4, w * h // 90000), (12, 16), clearance, taken,
+                              lambda x, y, r: [(x, y, r + 6), (x, y - 40, 22)])
+        rocks = self._scatter(rng, w, h, max(10, w * h // 30000), (10, 22), clearance, taken,
+                              lambda x, y, r: [(x, y, r + 4)])
+
+        for x, y, r in pools:  # lava pools in a dark crust
+            pr = pygame.Rect(0, 0, r * 2.2, r * 1.2)
+            pr.center = (x, y)
+            pygame.draw.ellipse(surf, (30, 24, 28), pr.inflate(16, 12))
+            pygame.draw.ellipse(surf, OUTLINE, pr.inflate(6, 6))
+            pygame.draw.ellipse(surf, (210, 60, 30), pr)
+            pygame.draw.ellipse(surf, (252, 140, 40), pr.inflate(-pr.w * 0.3, -pr.h * 0.35))
+            pygame.draw.ellipse(surf, (255, 214, 110), pr.inflate(-pr.w * 0.65, -pr.h * 0.7))
+        for x, y, r in vents:  # little cones that smoke
+            cone = [(x - r * 1.3, y + r * 0.5), (x - r * 0.45, y - r * 0.5), (x + r * 0.45, y - r * 0.5), (x + r * 1.3, y + r * 0.5)]
+            pygame.draw.polygon(surf, (70, 58, 62), cone)
+            pygame.draw.polygon(surf, OUTLINE, cone, 2)
+            pygame.draw.ellipse(surf, (255, 130, 50), (x - r * 0.45, y - r * 0.62, r * 0.9, r * 0.26))
+        for x, y, r in rocks:  # boulders, rim-lit by the lava
+            pts = [(x + math.cos(a) * r * rng.uniform(0.75, 1.1), y + math.sin(a) * r * 0.75 * rng.uniform(0.8, 1.1))
+                   for a in (k * math.pi / 4 for k in range(8))]
+            pygame.draw.polygon(surf, (62, 52, 58), pts)
+            pygame.draw.lines(surf, (226, 110, 50), False, pts[1:4], 3)  # the glow along the underside
+            pygame.draw.polygon(surf, OUTLINE, pts, 2)
+            pygame.draw.circle(surf, (84, 72, 78), (x - r * 0.3, y - r * 0.3), r * 0.22)
+
+        embers = [(rng.uniform(0, w), rng.uniform(0, h), rng.uniform(18, 40), rng.uniform(0, 6.28))
+                  for _ in range(max(40, w * h // 18000))]
+        return surf, {"pools": pools, "vents": vents, "embers": embers}
+
+    def _animate_volcano(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        t = self.elapsed
+        ox, oy = rect.topleft
+        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        for k, (x, y, r) in enumerate(extra["pools"]):  # pools pulse, bubbles rise and pop
+            pulse = 0.5 + 0.5 * math.sin(t * 1.6 + k)
+            pygame.draw.ellipse(layer, (255, 150, 60, int(40 + 40 * pulse)), (x - r * 1.5, y - r * 0.9, r * 3, r * 1.8))
+            for j in range(3):
+                f = (t * 0.7 + j / 3 + k * 0.17) % 1.0
+                bx = x + math.sin(k * 3 + j * 2.1) * r * 0.6
+                pygame.draw.circle(layer, (255, 220, 130, int(220 * (1 - f))), (bx, y - f * 6), 2 + 4 * f, 2)
+        for k, (x, y, r) in enumerate(extra["vents"]):  # smoke curling up from the vents
+            for j in range(5):
+                f = (t * 0.25 + j / 5 + k * 0.13) % 1.0
+                sx = x + math.sin(t * 0.8 + j + k) * 10 * f
+                pygame.draw.circle(layer, (90, 84, 90, int(120 * (1 - f))), (sx, y - r * 0.5 - f * 90), 6 + 16 * f)
+        for x0, y0, speed, phase in extra["embers"]:  # embers drifting up
+            y = (y0 - t * speed) % (rect.h + 20) - 10
+            x = x0 + math.sin(t * 1.3 + phase) * 8
+            a = int(160 + 90 * math.sin(t * 5 + phase))
+            pygame.draw.circle(layer, (255, 170, 70, max(0, min(255, a))), (x, y), 2)
+        surface.blit(layer, (ox, oy))
 
     def _render_storm(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
         """Level 3: a dark, rain-lashed town green with puddles, pines and street lamps."""
@@ -2437,7 +2712,7 @@ class NetworkGameUI:
             pygame.draw.rect(surface, OUTLINE, trolley, 2, border_radius=2)
 
     def _render_flood(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 5: a flooded seaside town at sunset; rooftops and treetops poke out of
+        """Level 4: a flooded seaside town at sunset; rooftops and treetops poke out of
         the water, junk floats about and a lighthouse sweeps its beam over everything."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
@@ -2598,16 +2873,8 @@ class NetworkGameUI:
                                          (cx + math.cos(a + 0.7) * 8, cy + math.sin(a + 0.7) * 8)])
                 pygame.draw.circle(surface, OUTLINE, (cx, cy), 8, 1)
 
-    def _draw_park_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
-        """A city park: striped lawn, gravel path, pond, trees. Static parts are cached
-        per level and viewport size; decorations keep clear of people and links."""
-        key = (rect.size, id(self.level))
-        if self._park_cache is None or self._park_cache[0] != key:
-            self._park_cache = (key, *self._render_park(rect))
-        _, park, pond = self._park_cache
-        surface.blit(park, rect.topleft)
-
-        # Animated ripples on the pond
+    def _animate_park(self, surface: pygame.Surface, rect: pygame.Rect, pond) -> None:
+        """Ripples on the park pond."""
         if pond is not None:
             px, py, pw, ph = pond
             for i in range(2):
@@ -2617,6 +2884,117 @@ class NetworkGameUI:
                 ripple.center = (rect.x + px, rect.y + py)
                 col = lerp_colour((200, 232, 250), (110, 178, 218), t)
                 pygame.draw.ellipse(surface, col, ripple, 2)
+
+    def _render_title_scene(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """The title screen's own scene: the coast at a stormy dusk, a toppled phone mast and
+        a snapped internet cable sparking on the shore."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"title-{w}x{h}")
+        hy = int(h * 0.6)  # horizon
+
+        stops = [(0.0, (24, 26, 60)), (0.5, (66, 50, 102)), (0.85, (168, 84, 110)), (1.0, (246, 150, 96))]
+        for y in range(hy):
+            f = y / max(1, hy - 1)
+            for (f0, c0), (f1, c1) in zip(stops, stops[1:]):
+                if f <= f1:
+                    pygame.draw.line(surf, lerp_colour(c0, c1, (f - f0) / (f1 - f0)), (0, y), (w, y))
+                    break
+        for _ in range(w * hy // 4000):  # a few stars still showing up top
+            x, y = rng.uniform(0, w), rng.uniform(0, hy * 0.35)
+            surf.set_at((int(x), int(y)), lerp_colour((255, 255, 255), (66, 50, 102), y / (hy * 0.35)))
+        # The low sun, half sunk, with a glow
+        sx, sr = int(w * 0.3), int(h * 0.09)
+        glow = pygame.Surface((sr * 6, sr * 6), pygame.SRCALPHA)
+        for k in range(10, 0, -1):
+            pygame.draw.circle(glow, (255, 170, 110, 9), (sr * 3, sr * 3), sr * 0.3 * k)
+        surf.blit(glow, (sx - sr * 3, hy - sr * 3))
+        pygame.draw.circle(surf, (255, 196, 120), (sx, hy), sr)
+        # Sea: dusky, the sun's reflection breaking up in streaks
+        for y in range(hy, h):
+            pygame.draw.line(surf, lerp_colour((64, 70, 118), (14, 30, 54), (y - hy) / max(1, h - hy)), (0, y), (w, y))
+        for k in range(26):
+            y = hy + 4 + k * k * 0.5
+            if y > h * 0.9:
+                break
+            half = sr * (1.1 - k * 0.03) * rng.uniform(0.6, 1.0)
+            pygame.draw.line(surf, lerp_colour((255, 190, 120), (120, 90, 120), k / 26),
+                             (sx - half + rng.uniform(-8, 8), y), (sx + half + rng.uniform(-8, 8), y), 2)
+
+        # The shore in front, with the wreckage of the internet
+        shore = [(-10, h + 10), (-10, h * 0.86)] + [(x, h * 0.86 + math.sin(x * 0.01) * 10 + math.sin(x * 0.033) * 5)
+                                                    for x in range(0, w + 20, 20)] + [(w + 10, h + 10)]
+        pygame.draw.polygon(surf, (82, 64, 80), shore)
+        pygame.draw.lines(surf, (120, 96, 110), False, shore[2:-1], 3)
+        for _ in range(w // 12):
+            x, y = rng.uniform(0, w), rng.uniform(h * 0.9, h)
+            pygame.draw.circle(surf, (104, 84, 100), (x, y), rng.uniform(1, 3))
+        # Toppled phone mast lying across the beach, bottom-left
+        ax, ay, bx, by = w * 0.04, h * 0.965, w * 0.27, h * 0.87
+        length = math.hypot(bx - ax, by - ay)
+        ux, uy = (bx - ax) / length, (by - ay) / length
+        nx, ny = -uy, ux
+        half = h * 0.022
+        rails = [((ax + nx * half, ay + ny * half), (bx + nx * half * 0.5, by + ny * half * 0.5)),
+                 ((ax - nx * half, ay - ny * half), (bx - nx * half * 0.5, by - ny * half * 0.5))]
+        for (p0, p1) in rails:
+            pygame.draw.line(surf, OUTLINE, p0, p1, 7)
+        segs = 9
+        for k in range(segs):  # red and white lattice
+            t0, t1 = k / segs, (k + 1) / segs
+            col = (222, 70, 80) if k % 2 == 0 else (240, 236, 230)
+            a0 = (rails[0][0][0] + (rails[0][1][0] - rails[0][0][0]) * t0, rails[0][0][1] + (rails[0][1][1] - rails[0][0][1]) * t0)
+            a1 = (rails[0][0][0] + (rails[0][1][0] - rails[0][0][0]) * t1, rails[0][0][1] + (rails[0][1][1] - rails[0][0][1]) * t1)
+            b0 = (rails[1][0][0] + (rails[1][1][0] - rails[1][0][0]) * t0, rails[1][0][1] + (rails[1][1][1] - rails[1][0][1]) * t0)
+            b1 = (rails[1][0][0] + (rails[1][1][0] - rails[1][0][0]) * t1, rails[1][0][1] + (rails[1][1][1] - rails[1][0][1]) * t1)
+            pygame.draw.line(surf, col, a0, a1, 4)
+            pygame.draw.line(surf, col, b0, b1, 4)
+            pygame.draw.line(surf, (200, 196, 196), a0, b1, 2)
+            pygame.draw.line(surf, (200, 196, 196), b0, a1, 2)
+        for t, side in ((0.55, 1), (0.8, -1)):  # dishes and antennas
+            cx, cy = ax + (bx - ax) * t + nx * half * side * 1.6, ay + (by - ay) * t + ny * half * side * 1.6
+            pygame.draw.circle(surf, OUTLINE, (cx, cy), h * 0.017 + 2)
+            pygame.draw.circle(surf, (214, 220, 228), (cx, cy), h * 0.017)
+            pygame.draw.circle(surf, (150, 160, 176), (cx - 2, cy - 2), h * 0.006)
+        pygame.draw.line(surf, OUTLINE, (bx, by), (bx + ux * h * 0.05, by + uy * h * 0.05), 4)
+        pygame.draw.circle(surf, (255, 90, 90), (bx + ux * h * 0.05, by + uy * h * 0.05), 4)  # dead warning light
+        # Snapped internet cable snaking out of the sand on the right, frayed end sparking
+        cable = [(w + 10, h * 0.93)] + [(w * (1 - 0.03 * k), h * 0.93 + math.sin(k * 0.9) * h * 0.012) for k in range(1, 9)]
+        pygame.draw.lines(surf, OUTLINE, False, cable, 11)
+        pygame.draw.lines(surf, (50, 58, 70), False, cable, 7)
+        end = cable[-1]
+        for k in range(5):
+            a = math.pi + (k - 2) * 0.35
+            pygame.draw.line(surf, (214, 160, 80), end, (end[0] + math.cos(a) * 14, end[1] + math.sin(a) * 14), 2)
+
+        clouds = [(rng.uniform(0, w), rng.uniform(h * 0.04, h * 0.32), rng.uniform(90, 200), rng.uniform(4, 10))
+                  for _ in range(9)]
+        return surf, {"hy": hy, "spark": (end[0] - 12, end[1]), "clouds": clouds,
+                      "seed": rng.random() * 50}
+
+    def _animate_title_scene(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        t = self.elapsed
+        ox, oy = rect.topleft
+        w, h = rect.size
+        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        for x0, y, cw, speed in extra["clouds"]:  # storm clouds drifting
+            x = (x0 + t * speed) % (w + cw * 2) - cw
+            for dx, dy, r in ((0, 0, 0.5), (-0.35, 0.12, 0.36), (0.35, 0.1, 0.4), (0.12, -0.12, 0.34)):
+                pygame.draw.circle(layer, (40, 34, 70, 150), (x + dx * cw, y + dy * cw), r * cw)
+        surface.blit(layer, rect.topleft)
+        hy = extra["hy"]
+        for k in range(18):  # swell rolling in
+            y = hy + 10 + ((k * 37 + t * 14) % (h * 0.26))
+            x = ox + (k * 211 + t * 25) % (w + 80) - 40
+            pygame.draw.line(surface, (110, 140, 190), (x, oy + y), (x + 26 + (y - hy) * 0.2, oy + y), 2)
+        sx, sy = extra["spark"]  # the snapped cable sparking
+        if (t * 3) % 1.0 < 0.55:
+            for j in range(6):
+                a = t * 23 + j * 1.3
+                r = 6 + (a * 7 % 14)
+                pygame.draw.line(surface, (255, 236, 120), (ox + sx, oy + sy),
+                                 (ox + sx + math.cos(a) * r, oy + sy + math.sin(a) * r - 4), 2)
+            pygame.draw.circle(surface, (255, 255, 220), (ox + sx, oy + sy), 4)
 
     def _render_park(self, rect: pygame.Rect) -> tuple[pygame.Surface, tuple | None]:
         w, h = rect.size
@@ -2912,7 +3290,9 @@ class NetworkGameUI:
             elif self.reboot_path(node) is None:
                 tip = f"No route goes through {node.name}"
             else:
-                tip = f"Awaken {node.name}" if node.is_down else f"{node.name} is awake"
+                n_ways = len(self.reboot_options(node))
+                tip = (f"{node.name} is awake" if not node.is_down else
+                       f"Awaken {node.name} (pick which route next)" if n_ways > 1 else f"Awaken {node.name}")
         elif self.hover_cat is not None:
             n = self.hover_cat.cat_ticks
             tip = f"Cat! Snatches a pigeon a tick for {n} more tick{'s' if n != 1 else ''}"
@@ -3516,32 +3896,52 @@ class NetworkGameUI:
         card = pygame.Rect(w // 2 - 260, h // 2 - 190, 520, 360)
         draw_cartoon_panel(surface, card, bg=PANEL_BG, radius=18, shadow_offset=6)
         pygame.draw.rect(surface, ACCENT_AMBER, card.inflate(-8, -8), width=3, border_radius=15)
-        heading = "The coast is connected!" if last else "Network Restored!"
+        no_par = self.level.par_ticks is None  # the tutorial: no par, no stars
+        heading = "Tutorial complete!" if no_par else "The coast is connected!" if last else "Network Restored!"
         t = self.font_big.render(heading, True, TEXT_PRIMARY)
         surface.blit(t, t.get_rect(center=(w // 2, card.y + 46)))
 
-        for i in range(3):
+        if not no_par:  # what each star needs: 1 for finishing, 2 within 1.5x par, 3 at or under par
+            par_now = self.level.par_ticks
+            needs = ["Finish", f"\u2264 {int(par_now * 1.5)} ticks", f"\u2264 {par_now} ticks"]
+        for i in range(0 if no_par else 3):
             appear = self.won_at + 0.3 + i * 0.28
-            k = ease_out_back((self.elapsed - appear) / 0.35)
+            age = self.elapsed - appear
+            k = ease_out_back(age / 0.35)
             if k <= 0:
                 continue
             filled = i < self.stars
-            r = 34 * k * (1.15 if i == 1 else 1.0)
-            draw_star(surface, (w // 2 + (i - 1) * 92, card.y + 120 - (10 if i == 1 else 0)), r,
-                      ACCENT_AMBER if filled else (60, 76, 104))
+            cx, cy = w // 2 + (i - 1) * 96, card.y + 116 - (10 if i == 1 else 0)
+            r = 36 * k * (1.18 if i == 1 else 1.0)
+            if filled and 0 < age < 0.7:  # burst of rays as an earned star pops in
+                f = age / 0.7
+                for j in range(10):
+                    a = j * math.pi / 5 + i
+                    r0, r1 = r * (1.1 + f * 0.6), r * (1.3 + f * 1.1)
+                    pygame.draw.line(surface, lerp_colour((255, 236, 140), PANEL_BG, f),
+                                     (cx + math.cos(a) * r0, cy + math.sin(a) * r0),
+                                     (cx + math.cos(a) * r1, cy + math.sin(a) * r1), 3)
+            sway = math.sin(self.elapsed * 2.2 + i) * 0.06 if filled and age > 0.4 else 0.0
+            draw_fancy_star(surface, (cx, cy), r, filled, spin=sway)
+            cap = self.font_badge.render(needs[i], True, ACCENT_GREEN if filled else TEXT_DIM)
+            surface.blit(cap, cap.get_rect(center=(cx, cy + 46 + (10 if i == 1 else 0))))
 
         par = self.level.par_ticks
         lines = [
-            (self.font_title, f"Finished in {self.sim.tick} ticks  (par {par})", ACCENT_AMBER, card.y + 190),
+            (self.font_title, f"Finished in {self.sim.tick} ticks" + ("" if no_par else f"  (par {par})"),
+             ACCENT_AMBER, card.y + (130 if no_par else 190)),
             (self.font_body, f"All {self.sim.num_packets} pigeons home  ·  "
                              f"{sum(s.times_sent for s in self.sim.packets.values())} sends  ·  "
-                             f"{self.sim.lost} pigeons lost on the way", TEXT_MUTED, card.y + 226),
+                             f"{self.sim.lost} pigeons lost on the way", TEXT_MUTED, card.y + (170 if no_par else 226)),
+            (self.font_title, "You've got the hang of it. Next up: Level 1!", ACCENT_GREEN, card.y + 220)
+            if no_par else
             (self.font_small, ["Beat par for 3 stars!", "So close. Under par gets 3 stars.", "Flawless."][
                 0 if self.stars == 1 else 1 if self.stars == 2 else 2], TEXT_DIM, card.y + 252)
-            if self.last_score is None else
-            (self.font_heading, f"+{self.last_score:,} points  ·  run total {self.run_total:,}"
-                                + ("  ·  NEW HIGH SCORE!" if self.new_high else f"  ·  best ever {self.high_score['score']:,}"),
-             ACCENT_GREEN if self.new_high else ACCENT_CYAN, card.y + 254),
+            if self._skipped or self.level.key not in self.records.levels else
+            (self.font_heading, ("NEW BEST FULL RUN!  " if self.new_best_run else "")
+             + ("NEW BEST TIME!" if self.new_best else f"Your best: {self.records.levels[self.level.key]['ticks']} ticks"),
+             ACCENT_GREEN if self.new_best or self.new_best_run else ACCENT_CYAN,
+             card.y + 254),
         ]
         for font, text, col, cy in lines:
             s = font.render(text, True, col)

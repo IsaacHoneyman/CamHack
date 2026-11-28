@@ -67,11 +67,17 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   interchangeable: a packet counts once it reaches any HQ, and its ack starts from the HQ it
   reached. Routes never pass through another HQ. Cats only guarantee a cat-free path to *some* HQ.
 - **Win:** every packet has been acked. Fewer ticks is better.
-- **Score** (`scoring.py`): a level scores `1000 * par / ticks` + 500 per star (exactly par =
-  2500). A **run** is Levels 1-5 from the title's Play (entering Level 1 from anywhere else starts
-  a new run); its score is the total, replaying a level keeps that level's best this run, a Ctrl+S
-  skip scores 0 and the tutorial isn't scored. The best run total is the **all-time high score**,
-  saved to `highscore.json` (git-ignored, per machine) after every level win.
+- **Best times** (`scoring.py`, `Records`), saved to `highscore.json` (git-ignored, so per PC, not
+  global): each level keeps its **fewest ticks**, recorded the moment you win it (only a
+  faster finish replaces it), and the **best full run** is the fewest total ticks for every level in
+  one go from the title's Play (no skipped levels; replaying a level mid-run keeps its best try).
+  The title screen shows the best full run big, then every level's best with its stars. The win card
+  says "NEW BEST TIME!" / "NEW BEST FULL RUN!" or shows your best; after the last level the credits show
+  the run's ticks. Ctrl+S skips and the tutorial (no par) aren't timed. Old points-format files are
+  ignored.
+- **Stars:** 1 for finishing (always), 2 within 1.5x par (rounded down), 3 at or under par. The win
+  card draws them glossy (they burst in) with each one's target underneath ("Finish",
+  "≤ 22 ticks", "≤ 15 ticks").
 - Lost packets are never announced; the player infers them from missing acks. `ack_timeout` is
   only a display hint for when an unacked packet counts as overdue.
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
@@ -90,7 +96,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   pigeon** from the source to that person (not source/destination; one at a time per person)
   **down one of the player's routes** that passes them (the UI picks it: a way out, or an ACK way
   back flown backwards). No route through them = can't reboot them; someone asleep earlier on the
-  way = wake them first. Reboot pigeons **jump every
+  way = wake them first. If several routes reach them by different paths, clicking them opens a
+  "Wake X via..." card (one button per route; hovering one traces its path in amber). Reboot pigeons **jump every
   queue**: they skip processing, leave before anything else and are handled first on arrival (so
   a person who comes back up also catches the rest of that tick's arrivals). Cats can eat them,
   and one passing through a crashed person is lost like any pigeon. When it reaches its target
@@ -104,16 +111,23 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   Each level has its own animated backdrop (`Level.theme`) and its own messenger bird
   (`Level.bird`), all different: tutorial chalkboard + pigeons, 1 park + robins, 2 beach + seagulls,
   3 container port (ships, container stacks, gantry cranes) + pelicans, 4 flooded town at sunset
-  (lighthouse on a flat islet) + ducks, 5 blizzard on a mountain pass + puffins. Acks have a green
+  (lighthouse on a flat islet) + ducks, 5 blizzard on a mountain pass + puffins, 6 volcano (lava pools, glowing cracks, smoking vents, embers) + crows. Acks have a green
   halo + "ACK #n" tag, data a "#n" tag, wake-up pigeons an amber halo + "WAKE UP" tag.
 - **Title screen** (`game/screens.py`) on launch: "Pigeon Loss", the all-time high score, Play
-  (new run from Level 1), Tutorial and Credits (keys Enter / T / C), over the current level's
-  scenery with every bird flying by. Credits from the title skip the run score.
-- **Credits** roll after Level 5 (its win card's button is "Credits ▸"): the run's score (and NEW
+  (a full run from Level 1), Tutorial and Credits (keys Enter / T / C, Esc quits) and the **best
+  times** table, whose level rows are clickable: a row plays that level **on its own** (`ui.solo`;
+  so do the number keys 1-6). A solo level's best time counts but it's never part of a full run; winning
+  it offers Replay or "Menu ▸" (back to the title, no credits). Over its own scene (theme
+  "title": the coast at a stormy dusk, a toppled phone mast and a sparking snapped cable) with every bird flying by. Credits from the title skip the run score.
+- **Credits** roll after the last level (6) (its win card's button is "Credits ▸"): the run's score (and NEW
   HIGH SCORE!), then the team and every LLM that helped (`screens.CREDITS`). Click, or wait, to return to the title.
-- **Tutorial + five levels** (`LEVELS` in `levels.py`), in rising difficulty: 1 First Wave, 2 Second
-  Surge, 3 Twin Harbours (2 HQs), 4 Three Harbours (3 HQs), 5 Storm Front (one HQ behind a
-  bottleneck: the hardest). Each has a par tick count, measured with a decent-player bot (about 15%
+  Behind them the scenery crossfades through the journey: every level in play order, then the
+  title scene ("Home"), captioned bottom-left. Backdrops for these screens are drawn with
+  `ui.draw_theme(..., scenery_only=True)` (no network to keep clear of).
+- **Tutorial + six levels** (`LEVELS` in `levels.py`), in rising difficulty: 1 A Walk in the Park, 2 Seagull
+  Shore, 3 Container Port (2 HQs), 4 Sunset Flood (3 HQs), 5 Blizzard Pass (one HQ behind a
+  bottleneck), 6 Volcano Ridge (2 HQs behind narrow gateways: the hardest, about 18% harder than 5). Best times are saved under each level's fixed `Level.key` (park,
+  beach, port, flood, blizzard, volcano), so renaming a level keeps them. Each level (not the tutorial) has a par tick count, measured with a decent-player bot (about 15%
   over its median): finish under par for 3 stars, under 1.5x par for 2. Win screen has stars,
   confetti, Replay and Next Level.
 - **Tutorial ("Pigeon School")** comes before Level 1 (the title's Tutorial button). A lesson card at the bottom of
@@ -154,7 +168,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   lanes through it, the thinner they all get (down to 3px), so busy lines don't clutter.
 - **Separate ACK routes:** dragging an ACK lane reroutes only the ACKs (the sender stays put);
   dragging a sender lane leaves a separate ACK route alone (with "same way back" the ACKs follow
-  it). Backspace undoes, right-click on water cancels.
+  it). While drawing, **✕ Cancel (Esc)** and **↶ Undo (Backspace)** buttons sit at the top-left
+  of the map; right-click on water cancels too.
 - **Rerouting part of a route:** drag any route's line onto a person and the route takes the
   **smallest change** that goes through them, replacing a stretch that contains the dragged line
   (dropping a line on someone linked to both its ends swaps just that line; a later stop =
@@ -193,8 +208,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   circles that must stay inside the map, clear of people's whole bodies and the links, and clear
   of all other scenery, so nothing overlaps or gets cut off at the edge.
 - Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
-  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · 1-5 jump to a
-  level · 0 or T tutorial · Ctrl+S skip level (counts as a win) · Esc quit.
+  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · 1-6 jump to a
+  level · 0 or T tutorial · Ctrl+S skip level (counts as a win, not timed) · **Esc** backs out of whatever's going on (Settings, the wake card, awaken / halt mode, drawing a route, a picked route), else opens Settings; on the title it quits.
 
 ## Code layout
 
