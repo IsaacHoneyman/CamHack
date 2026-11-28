@@ -2,6 +2,9 @@
 
 Flow of a game:
   1. The level has `num_packets` packets, numbered 1..N, all at the source.
+     A level can have several destinations (HQs). They are interchangeable:
+     a packet counts once it reaches any of them, and its ack comes home
+     from the HQ it reached.
   2. The player sends packets with `send(route, packets, ack_route=None)`:
        - `packets` is either a list of specific packet numbers, or an int
          meaning "the next N unacked packets" (never-sent ones first).
@@ -23,7 +26,7 @@ Flow of a game:
        e. cats turn up on some cat-free links (each link's `fail_chance`) and
           stay for `cat_stay` ticks. They appear at the END of the tick, so the
           player sees them before they start hunting. A cat never lands where
-          it would leave no cat-free path from source to destination.
+          it would leave no cat-free path from source to any destination.
   4. When a data packet reaches the destination, an ack for that packet
      number is sent along its ack route, using exactly the same rules.
   5. The level is complete when every packet has been acked.
@@ -63,7 +66,8 @@ class PacketStatus:
 
 
 class Simulation:
-    def __init__(self, graph: Graph, source: Node, dest: Node, num_packets: int, *,
+    def __init__(self, graph: Graph, source: Node, dest: Node | Iterable[Node],
+                 num_packets: int, *,
                  crash_chance: float = 0.0,
                  reboot_chances: tuple[float, ...] = (0.75, 0.9, 1.0),
                  ack_timeout: int = 30,
@@ -71,7 +75,9 @@ class Simulation:
                  cat_appetite: int = 1):
         self.graph = graph
         self.source = source
-        self.dest = dest
+        # One or more interchangeable destinations (HQs). `dest` is the first.
+        self.dests: list[Node] = [dest] if isinstance(dest, Node) else list(dest)
+        self.dest = self.dests[0]
         self.num_packets = num_packets
         self.crash_chance = crash_chance  # chance per person per tick of crashing
         # Success chance of the 1st, 2nd, 3rd... reboot attempt during one outage.
@@ -101,12 +107,23 @@ class Simulation:
         self.reboot_results: list[tuple[Node, bool]] = []  # (person, came back up?)
         self.new_acks: list[int] = []      # packet numbers acked for the first time
         self.new_deliveries: list[int] = []  # data copies that reached the destination
+        self.new_delivery_hqs: list[Node] = []  # which HQ each of those reached
 
     # ---- queries ----
 
     @property
     def won(self) -> bool:
         return len(self.acked) == self.num_packets
+
+    def force_win(self) -> None:
+        """Debug/demo shortcut: mark every packet delivered and acked."""
+        for n, status in self.packets.items():
+            status.delivered = status.acked = True
+            self.delivered.add(n)
+            self.acked.add(n)
+
+    def is_dest(self, node: Node) -> bool:
+        return node in self.dests
 
     def unacked(self) -> list[int]:
         """Packet numbers still needing an ack: never-sent first, then oldest send first."""
@@ -146,23 +163,27 @@ class Simulation:
         return all(a.edge_to(b) is not None for a, b in zip(route, route[1:]))
 
     def valid_route(self, route: list[Node]) -> bool:
-        """A data route: source -> destination along existing edges."""
-        return self._valid_path(route, self.source, self.dest)
+        """A data route: source -> one of the destinations along existing edges."""
+        return bool(route) and route[-1] in self.dests and \
+            self._valid_path(route, self.source, route[-1])
 
-    def valid_ack_route(self, route: list[Node]) -> bool:
-        """An ack route: destination -> source along existing edges."""
-        return self._valid_path(route, self.dest, self.source)
+    def valid_ack_route(self, route: list[Node], dest: Node | None = None) -> bool:
+        """An ack route: destination (`dest`, default any) -> source along existing edges."""
+        if not route or route[0] not in self.dests or (dest is not None and route[0] is not dest):
+            return False
+        return self._valid_path(route, route[0], self.source)
 
     def send(self, route: list[Node], packets: int | Iterable[int],
              ack_route: list[Node] | None = None) -> int:
         """Send packets down `route`, with their acks coming back on `ack_route`.
 
         `packets` is a list of packet numbers, or an int = next N unacked.
+        The route may end at any HQ; the ack route must start from that same HQ.
         Returns how many copies were sent (acked/unknown numbers are skipped).
         """
         if ack_route is None:
             ack_route = route[::-1]
-        if not self.valid_route(route) or not self.valid_ack_route(ack_route):
+        if not self.valid_route(route) or not self.valid_ack_route(ack_route, route[-1]):
             return 0
         if self.source.is_down:
             return 0
@@ -192,17 +213,20 @@ class Simulation:
         split = 0  # index of the last node the two paths share from the start
         while split + 1 < min(len(old), len(new)) and old[split + 1] is new[split + 1]:
             split += 1
+        same_start = bool(old) and bool(new) and old[0] is new[0]
         on_edges = {p for edge in self.graph.edges for p, _ in edge.in_transit}
         moved = 0
         for packet, trip in self.trips.items():
-            if is_ack and not trip.is_ack and trip.ack_route == old:
+            if is_ack and not trip.is_ack and trip.ack_route == old and trip.route[-1] is new[0]:
                 trip.ack_route = list(new)  # its ack will come home the new way (not counted)
-            if trip.is_ack != is_ack or trip.route != old:
+            if trip.is_ack != is_ack or trip.route != old or not same_start:
                 continue
             # At a person at/before the split, or flying a link before it: can switch.
             at_person = packet not in on_edges
             if trip.hop < split or (trip.hop == split and at_person):
                 trip.route = list(new)
+                if trip.ack_route and trip.ack_route[0] is not new[-1]:
+                    trip.ack_route = new[::-1]  # heading to another HQ now: ack from there
                 moved += 1
         return moved
 
@@ -235,6 +259,7 @@ class Simulation:
         self.reboot_results = []
         self.new_acks = []
         self.new_deliveries = []
+        self.new_delivery_hqs = []
 
         # a. reboots and crashes
         self._update_nodes()
@@ -277,7 +302,7 @@ class Simulation:
                 self._send_outbox(node)
 
         # e. new cats turn up (visible now, hunting from next tick). A cat never
-        #    lands where it would leave no cat-free way between source and dest,
+        #    lands where it would leave no cat-free way between source and any dest,
         #    so there is always a route the player can switch to.
         edges = list(self.graph.edges)
         random.shuffle(edges)  # no line is always first in line for a cat
@@ -289,18 +314,16 @@ class Simulation:
                     edge.cat_ticks = 0  # shooed away: it would have cut everyone off
 
     def _cat_free_path_exists(self) -> bool:
-        """Is there a path from source to dest that crosses no cat?"""
+        """Is there a path from source to some dest that crosses no cat?"""
         seen, frontier = {self.source}, [self.source]
         while frontier:
             node = frontier.pop()
-            if node is self.dest:
-                return True
             for edge in node.edges:
                 nxt = edge.other(node)
                 if not edge.has_cat and nxt not in seen:
                     seen.add(nxt)
                     frontier.append(nxt)
-        return False
+        return any(d in seen for d in self.dests)
 
     def _finished_processing(self, node: Node, packet: Packet) -> None:
         trip = self.trips[packet]
@@ -315,8 +338,10 @@ class Simulation:
             status.delivered = True
             self.delivered.add(packet.number)
             self.new_deliveries.append(packet.number)
+            self.new_delivery_hqs.append(node)
             ack = Packet(packet.number)
-            self.trips[ack] = Trip(trip.ack_route, 0, True, [])
+            ack_route = trip.ack_route if trip.ack_route[0] is node else trip.route[::-1]
+            self.trips[ack] = Trip(ack_route, 0, True, [])
             node.outbox.append(ack)
         elif not status.acked:
             status.acked = True
@@ -349,7 +374,7 @@ class Simulation:
                     node.recover()
                 self.reboot_results.append((node, ok))
                 continue  # a node that just rebooted doesn't also crash this tick
-            if node is self.source or node is self.dest or node.is_down:
+            if node is self.source or node in self.dests or node.is_down:
                 continue
             if self.crash_chance > 0 and random.random() < self.crash_chance:
                 self.crashes += 1
