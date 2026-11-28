@@ -48,6 +48,19 @@ NODE_RADIUS = 28
 PIGEON_FLIGHT_SECONDS = 0.45   # how long the flight animation takes after a step
 AUTO_STEP_SECONDS = 0.6        # time between ticks while auto-play is on
 
+# Each saved route gets its own colour on the map, in the panel and on its pigeons.
+ROUTE_COLOURS = [
+    (248, 190, 72),   # amber
+    (196, 128, 255),  # violet
+    (255, 118, 168),  # pink
+    (120, 226, 120),  # green
+    (255, 150, 84),   # orange
+    (110, 170, 255),  # blue
+]
+DEFAULT_ROUTE_COUNT = 5
+PLAN_ROW_H = 48
+MAX_PLAN_ROWS = 6
+
 
 def lerp_colour(
     a: tuple[int, int, int], b: tuple[int, int, int], t: float
@@ -120,6 +133,20 @@ class Button:
 
 
 @dataclass
+class RoutePlan:
+    """A saved route and how many pigeons to send down it each time you Send All."""
+
+    nodes: list[Node]
+    count: int
+    colour: tuple[int, int, int]
+    sent: int = 0
+
+    @property
+    def label(self) -> str:
+        return " > ".join(n.name for n in self.nodes)
+
+
+@dataclass
 class NetworkGameUI:
     """Cartoon coastal-airwave UI wrapped around the turn-based Simulation."""
 
@@ -134,10 +161,10 @@ class NetworkGameUI:
     debug: bool = False
     over: bool = False
     elapsed: float = 0.0
-    send_count: int = 5
     auto_play: bool = False
     since_step: float = 0.0
-    dispatches: list[tuple[str, int]] = field(default_factory=list)
+    plans: list[RoutePlan] = field(default_factory=list)
+    next_colour: int = 0
     status_message: str = ""
     _bounds: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
     sprites: CartoonSpriteBank = field(init=False)
@@ -165,16 +192,51 @@ class NetworkGameUI:
         self.over = False
         self.auto_play = False
         self.since_step = PIGEON_FLIGHT_SECONDS
-        self.dispatches = []
+        self.plans = []
+        self.next_colour = 0
         self.status_message = (
-            f"Get all {self.level.num_packets} pigeons from {self.level.source.name} to "
-            f"{self.level.dest.name} and back. Build routes, send, then Step."
+            f"Click people from {self.level.source.name} to {self.level.dest.name} to draw a "
+            "route. Draw as many as you like, set counts, then Send All."
         )
         self._compute_bounds()
 
     def clear_route(self) -> None:
+        """Abandon the route currently being drawn."""
         self.route = [self.level.source]
-        self.status_message = f"Route cleared back to {self.level.source.name}."
+        self.status_message = "Stopped drawing. Click a neighbour of the source to start a route."
+
+    def clear_all_routes(self) -> None:
+        self.plans = []
+        self.route = [self.level.source]
+        self.status_message = "All routes removed."
+
+    def plan_rows(self, inspector: pygame.Rect) -> list[tuple[RoutePlan, dict[str, pygame.Rect]]]:
+        """Screen rects for each saved route row and its buttons (shared by draw + input)."""
+        x = inspector.x + 16
+        w = inspector.w - 32
+        y = inspector.y + 14 + 18 + 22 + 18
+        rows = []
+        for i, plan in enumerate(self.plans[:MAX_PLAN_ROWS]):
+            row = pygame.Rect(x, y + i * PLAN_ROW_H, w, PLAN_ROW_H - 6)
+            by = row.y + 9
+            rows.append((plan, {
+                "row": row,
+                "minus": pygame.Rect(row.right - 112, by, 24, 24),
+                "count": pygame.Rect(row.right - 88, by, 34, 24),
+                "plus": pygame.Rect(row.right - 54, by, 24, 24),
+                "remove": pygame.Rect(row.right - 28, by, 24, 24),
+            }))
+        return rows
+
+    def plan_colour_for(self, packet: Packet) -> tuple[int, int, int] | None:
+        trip = self.sim.trips.get(packet)
+        if trip is None:
+            return None
+        route = trip.route[::-1] if trip.is_ack else trip.route
+        for plan in self.plans:
+            if plan.nodes == route:
+                return plan.colour
+        return None
 
     def _compute_bounds(self) -> None:
         xs = [n.x for n in self.level.graph.nodes.values()]
@@ -196,16 +258,15 @@ class NetworkGameUI:
         return top_bar, viewport, inspector
 
     def buttons(self, top_bar: pygame.Rect, size: tuple[int, int]) -> dict[str, Button]:
-        route_ok = self.sim.valid_route(self.route) and bool(self.sim.unsent) and not self.over
+        planned = min(sum(p.count for p in self.plans), len(self.sim.unsent))
+        can_send = planned > 0 and not self.over
         y = top_bar.y + 14
         r = top_bar.right
         btns = {
-            "minus": Button(pygame.Rect(r - 548, y, 30, 34), "-", enabled=not self.over, accent=ACCENT_GREEN),
-            "send": Button(pygame.Rect(r - 514, y, 104, 34), f"Send x{self.send_count}", enabled=route_ok, accent=ACCENT_GREEN),
-            "plus": Button(pygame.Rect(r - 406, y, 30, 34), "+", enabled=not self.over, accent=ACCENT_GREEN),
-            "step": Button(pygame.Rect(r - 366, y, 70, 34), "Step", enabled=not self.over, accent=ACCENT_CYAN),
-            "play": Button(pygame.Rect(r - 290, y, 70, 34), "Pause" if self.auto_play else "Play", enabled=not self.over, accent=ACCENT_CYAN),
-            "clear": Button(pygame.Rect(r - 210, y, 108, 34), "Clear Route", enabled=not self.over, accent=ACCENT_AMBER),
+            "send": Button(pygame.Rect(r - 516, y, 134, 34), f"Send All ({planned})", enabled=can_send, accent=ACCENT_GREEN),
+            "step": Button(pygame.Rect(r - 372, y, 70, 34), "Step", enabled=not self.over, accent=ACCENT_CYAN),
+            "play": Button(pygame.Rect(r - 296, y, 70, 34), "Pause" if self.auto_play else "Play", enabled=not self.over, accent=ACCENT_CYAN),
+            "clear": Button(pygame.Rect(r - 216, y, 114, 34), "Clear Routes", enabled=bool(self.plans) and not self.over, accent=ACCENT_AMBER),
             "restart": Button(pygame.Rect(r - 92, y, 78, 34), "Restart", enabled=True, accent=ACCENT_BLUE),
         }
         if self.over:
@@ -268,25 +329,50 @@ class NetworkGameUI:
                 edges.add(edge)
         return edges
 
-    def send_packet(self) -> None:
+    def send_all(self) -> None:
+        """Send every saved route its count of pigeons (earlier routes get first pick)."""
         if self.over:
             return
-        if not self.sim.valid_route(self.route):
-            self.status_message = f"Complete the route to {self.level.dest.name} before sending."
+        if not self.plans:
+            self.status_message = (
+                f"Draw a route first: click people from {self.level.source.name} "
+                f"to {self.level.dest.name}."
+            )
             return
         if not self.sim.unsent:
             self.status_message = "No pigeons left to send. Step until acks return or time out."
             return
-        sent = self.sim.send(self.route, self.send_count)
-        if sent:
-            route_str = " > ".join(n.name for n in self.route)
-            self.dispatches.append((route_str, sent))
-            self.status_message = (
-                f"Queued {sent} pigeon{'s' if sent != 1 else ''} on {route_str}. Step to fly."
-            )
+        total = used = 0
+        for plan in self.plans:
+            n = self.sim.send(plan.nodes, plan.count)
+            plan.sent += n
+            total += n
+            used += n > 0
+        self.status_message = (
+            f"Dispatched {total} pigeon{'s' if total != 1 else ''} over {used} "
+            f"route{'s' if used != 1 else ''}. Step (Enter) or Play to fly them."
+        )
 
-    def change_count(self, delta: int) -> None:
-        self.send_count = max(1, min(self.level.num_packets, self.send_count + delta))
+    def change_plan_count(self, plan: RoutePlan, delta: int) -> None:
+        plan.count = max(1, min(self.level.num_packets, plan.count + delta))
+
+    def remove_plan(self, plan: RoutePlan) -> None:
+        self.plans.remove(plan)
+        self.status_message = f"Removed route {plan.label}."
+
+    def _save_drawn_route(self) -> None:
+        """The drawn route reached the destination: save it and start a fresh one."""
+        if any(p.nodes == self.route for p in self.plans):
+            self.status_message = "You already have that route."
+        else:
+            colour = ROUTE_COLOURS[self.next_colour % len(ROUTE_COLOURS)]
+            self.next_colour += 1
+            self.plans.append(RoutePlan(list(self.route), DEFAULT_ROUTE_COUNT, colour))
+            self.status_message = (
+                f"Route {len(self.plans)} saved. Set its count with +/- in the panel, "
+                "draw another, or Send All (Space)."
+            )
+        self.route = [self.level.source]
 
     def step(self) -> None:
         if self.over:
@@ -298,7 +384,7 @@ class NetworkGameUI:
             self.auto_play = False
 
     def handle_event(self, event: pygame.event.Event, size: tuple[int, int]) -> None:
-        top_bar, viewport, _ = self.layout_rects(*size)
+        top_bar, viewport, inspector = self.layout_rects(*size)
         btns = self.buttons(top_bar, size)
 
         if event.type == pygame.MOUSEMOTION:
@@ -308,23 +394,30 @@ class NetworkGameUI:
                 for key, btn in btns.items():
                     if btn.enabled and btn.rect.collidepoint(event.pos):
                         if key == "send":
-                            self.send_packet()
-                        elif key == "minus":
-                            self.change_count(-1)
-                        elif key == "plus":
-                            self.change_count(1)
+                            self.send_all()
                         elif key == "step":
                             self.step()
                         elif key == "play":
                             self.auto_play = not self.auto_play
                         elif key == "clear":
-                            self.clear_route()
+                            self.clear_all_routes()
                         elif key in ("restart", "play_again"):
                             self.reset_level()
                         return
 
                 if self.over:
                     return
+
+                for plan, rects in self.plan_rows(inspector):
+                    if rects["minus"].collidepoint(event.pos):
+                        self.change_plan_count(plan, -1)
+                        return
+                    if rects["plus"].collidepoint(event.pos):
+                        self.change_plan_count(plan, 1)
+                        return
+                    if rects["remove"].collidepoint(event.pos):
+                        self.remove_plan(plan)
+                        return
 
                 node, edge = self.hit_test(event.pos, viewport)
                 if node is not None:
@@ -335,7 +428,10 @@ class NetworkGameUI:
             elif event.button == 3 and not self.over:
                 self.clear_route()
         elif event.type == pygame.MOUSEWHEEL and not self.over:
-            self.change_count(event.y)
+            mouse = pygame.mouse.get_pos()
+            for plan, rects in self.plan_rows(inspector):
+                if rects["row"].collidepoint(mouse):
+                    self.change_plan_count(plan, event.y)
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_r:
                 self.reset_level()
@@ -345,15 +441,11 @@ class NetworkGameUI:
                     "Debug view ON (showing crashed people)." if self.debug else "Debug view OFF."
                 )
             elif event.key == pygame.K_SPACE:
-                self.send_packet()
+                self.send_all()
             elif event.key in (pygame.K_RETURN, pygame.K_RIGHT):
                 self.step()
             elif event.key == pygame.K_p and not self.over:
                 self.auto_play = not self.auto_play
-            elif event.key in (pygame.K_UP, pygame.K_EQUALS, pygame.K_PLUS):
-                self.change_count(1)
-            elif event.key in (pygame.K_DOWN, pygame.K_MINUS):
-                self.change_count(-1)
             elif event.key == pygame.K_BACKSPACE and not self.over and len(self.route) > 1:
                 removed = self.route.pop()
                 self.status_message = f"Stepped back from {removed.name}."
@@ -372,16 +464,26 @@ class NetworkGameUI:
                 self.status_message = f"Trimmed route back to {node.name}."
             return
 
-        if self.route[-1] is not self.level.dest and self.route[-1].edge_to(node) is not None:
-            self.route.append(node)
-            if node is self.level.dest:
-                self.status_message = (
-                    f"Route ready ({len(self.route) - 1} hops)! Press Space or Send Pigeon."
-                )
-            else:
-                self.status_message = f"Added {node.name} to route."
+        # Branch from the earliest route node next to the clicked one. This extends
+        # the route normally, and also lets you start a new route straight after
+        # sending one (e.g. click a neighbour of the source) without clearing first.
+        branch_idx = next(
+            (
+                i
+                for i, r in enumerate(self.route)
+                if r is not self.level.dest and r.edge_to(node) is not None
+            ),
+            None,
+        )
+        if branch_idx is None:
+            self.status_message = f"Inspecting {node.name} (not next to your route)."
+            return
+
+        self.route = self.route[: branch_idx + 1] + [node]
+        if node is self.level.dest:
+            self._save_drawn_route()
         else:
-            self.status_message = f"Inspecting {node.name}."
+            self.status_message = f"Added {node.name}. Keep going to {self.level.dest.name}."
 
     def update(self, dt: float) -> None:
         self.elapsed += dt
@@ -422,7 +524,7 @@ class NetworkGameUI:
             ("UNSENT", str(len(self.sim.unsent)), ACCENT_AMBER),
             ("ACKED", f"{len(self.sim.acked)}/{self.sim.num_packets}", ACCENT_GREEN),
         ]
-        sx = btns["minus"].rect.x - 14
+        sx = btns["send"].rect.x - 14
         pills_left = sx
         for label, val, accent in reversed(stats):
             pill_w = 78
@@ -445,7 +547,7 @@ class NetworkGameUI:
         surface.blit(sub, (rect.x + 16, rect.y + 36))
         surface.set_clip(old_clip)
 
-        for key in ("minus", "send", "plus", "step", "play", "clear", "restart"):
+        for key in ("send", "step", "play", "clear", "restart"):
             btn = btns[key]
             btn.draw(surface, self.font_body, btn.rect.collidepoint(mouse_pos))
 
@@ -463,6 +565,11 @@ class NetworkGameUI:
 
         for edge in self.level.graph.edges:
             self._draw_edge(surface, viewport, edge, edge in route_edges)
+
+        self._draw_plan_lanes(surface, viewport)
+
+        for edge in self.level.graph.edges:
+            self._draw_edge_label(surface, viewport, edge, edge in route_edges)
 
         ordered_nodes = sorted(self.level.graph.nodes.values(), key=lambda n: n.y)
         for node in ordered_nodes:
@@ -553,6 +660,40 @@ class NetworkGameUI:
         else:
             self._draw_airwave_pulses(surface, (ux, uy), (vx, vy), (218, 242, 255), fast=False)
 
+    def _draw_plan_lanes(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
+        """Draw each saved route as a coloured lane; shared edges get side-by-side lanes."""
+        lanes: dict[Edge, list[RoutePlan]] = {}
+        for plan in self.plans:
+            for a, b in zip(plan.nodes, plan.nodes[1:]):
+                lanes.setdefault(a.edge_to(b), []).append(plan)
+
+        for edge, plans in lanes.items():
+            ux, uy = self.node_pos(edge.node_a, viewport)
+            vx, vy = self.node_pos(edge.node_b, viewport)
+            length = math.hypot(vx - ux, vy - uy) or 1.0
+            nx, ny = -(vy - uy) / length, (vx - ux) / length
+            for j, plan in enumerate(plans):
+                off = (j - (len(plans) - 1) / 2) * 6
+                pygame.draw.line(
+                    surface, plan.colour,
+                    (ux + nx * off, uy + ny * off), (vx + nx * off, vy + ny * off), 3,
+                )
+
+    def _draw_edge_label(
+        self, surface: pygame.Surface, viewport: pygame.Rect, edge: Edge, in_route: bool
+    ) -> None:
+        ux, uy = self.node_pos(edge.node_a, viewport)
+        vx, vy = self.node_pos(edge.node_b, viewport)
+        load_ratio = len(edge.current_packets) / edge.capacity
+        if in_route:
+            color = EDGE_ROUTE
+        elif edge is self.selected_edge or edge is self.hovered_edge:
+            color = EDGE_HOVER
+        elif load_ratio > 0:
+            color = lerp_colour(EDGE_IDLE, EDGE_BUSY, load_ratio)
+        else:
+            color = EDGE_IDLE
+
         mx = (ux + vx) * 0.5
         my = (uy + vy) * 0.5
         label = f"{len(edge.current_packets)}/{edge.capacity}"
@@ -627,15 +768,6 @@ class NetworkGameUI:
             ring_color = ACCENT_CYAN if in_route else ACCENT_BLUE
             role = "relay"
             sprite_state = "working" if node.processing else "normal"
-
-        # Pulsing ring for valid next hops when building a route
-        if is_valid_next:
-            pulse = 7 + int(3 * math.sin(self.elapsed * 5.5))
-            pygame.draw.circle(surface, OUTLINE, pos, NODE_RADIUS + pulse + 1, width=5)
-            pygame.draw.circle(surface, ACCENT_CYAN, pos, NODE_RADIUS + pulse, width=3)
-
-        if is_selected or is_hovered:
-            pygame.draw.circle(surface, (255, 240, 140), pos, NODE_RADIUS + 5, width=3)
 
         # Flat 2.5D oval outpost island under the standing person's feet
         pad_rx, pad_ry = 34, 14
@@ -799,7 +931,16 @@ class NetworkGameUI:
             angle_deg = -angle_deg
         angle_deg = max(-22.0, min(22.0, angle_deg))
         rotated = pygame.transform.rotozoom(pigeon_sprite, angle_deg, 1.0)
-        surface.blit(rotated, rotated.get_rect(center=(int(px), int(py) - 2)))
+        pigeon_rect = rotated.get_rect(center=(int(px), int(py) - 2))
+        surface.blit(rotated, pigeon_rect)
+
+        # Route-colour badge on the carried packet so saved routes stand out
+        if not is_ack:
+            plan_col = self.plan_colour_for(packet)
+            if plan_col is not None:
+                badge_pos = (int(px), int(py) + 10)
+                pygame.draw.circle(surface, OUTLINE, badge_pos, 5)
+                pygame.draw.circle(surface, plan_col, badge_pos, 3)
 
     def _draw_inspector(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         draw_cartoon_panel(surface, rect, bg=PANEL_BG, radius=14, shadow_offset=4)
@@ -811,33 +952,65 @@ class NetworkGameUI:
         surface.blit(self.font_badge.render(self.level.name.upper(), True, ACCENT_AMBER), (x, y))
         y += 18
 
-        # Active route card
-        surface.blit(self.font_heading.render("ACTIVE ROUTE", True, TEXT_PRIMARY), (x, y))
+        # Saved routes, each with its own count (layout must match plan_rows())
+        surface.blit(self.font_heading.render("ROUTES", True, TEXT_PRIMARY), (x, y))
         y += 22
-        route_str = " > ".join(n.name for n in self.route)
-        route_color = ACCENT_CYAN if self.sim.valid_route(self.route) else TEXT_MUTED
-        y = self._draw_wrapped_text(surface, route_str, self.font_body, route_color, x, y, w)
-        status_txt = (
-            f"Ready ({len(self.route) - 1} hops)"
-            if self.sim.valid_route(self.route)
-            else f"Extend route to {self.level.dest.name}"
-        )
-        surface.blit(self.font_small.render(status_txt, True, TEXT_DIM), (x, y))
-        y += 22
+        planned = sum(p.count for p in self.plans)
+        summary = f"{planned} planned per send  ·  {len(self.sim.unsent)} unsent"
+        surface.blit(self.font_small.render(summary, True, TEXT_DIM), (x, y))
+        y += 18
 
-        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 2)
-        y += 12
+        rows = self.plan_rows(rect)
+        mouse = pygame.mouse.get_pos()
+        for i, (plan, r) in enumerate(rows):
+            row = r["row"]
+            pygame.draw.rect(surface, PANEL_INNER, row, border_radius=8)
+            pygame.draw.rect(surface, plan.colour, row, width=2, border_radius=8)
+            pygame.draw.rect(surface, plan.colour, (row.x, row.y, 6, row.h), border_radius=3)
+            title = self.font_heading.render(f"Route {i + 1}", True, plan.colour)
+            surface.blit(title, (row.x + 12, row.y + 5))
+            sent = self.font_small.render(f"{plan.sent} sent", True, TEXT_DIM)
+            surface.blit(sent, (row.x + 18 + title.get_width(), row.y + 8))
 
-        # Dispatch log
-        surface.blit(self.font_heading.render("DISPATCHED", True, TEXT_PRIMARY), (x, y))
-        y += 20
-        if not self.dispatches:
-            surface.blit(self.font_small.render("Nothing sent yet.", True, TEXT_DIM), (x, y))
+            old_clip = surface.get_clip()
+            surface.set_clip(pygame.Rect(row.x + 12, row.y, r["minus"].x - row.x - 16, row.h))
+            surface.blit(self.font_small.render(plan.label, True, TEXT_MUTED), (row.x + 12, row.y + 24))
+            surface.set_clip(old_clip)
+
+            for key, text in (("minus", "-"), ("plus", "+"), ("remove", "x")):
+                b = r[key]
+                hover = b.collidepoint(mouse)
+                accent = ACCENT_RED if key == "remove" else plan.colour
+                pygame.draw.rect(surface, (42, 60, 88) if hover else (26, 40, 62), b, border_radius=5)
+                pygame.draw.rect(surface, accent, b, width=2, border_radius=5)
+                t = self.font_heading.render(text, True, TEXT_PRIMARY)
+                surface.blit(t, t.get_rect(center=b.center))
+            count = self.font_heading.render(str(plan.count), True, TEXT_PRIMARY)
+            surface.blit(count, count.get_rect(center=r["count"].center))
+
+        if rows:
+            y = rows[-1][1]["row"].bottom + 6
+        if len(self.plans) > MAX_PLAN_ROWS:
+            more = f"+{len(self.plans) - MAX_PLAN_ROWS} more (remove some to edit)"
+            surface.blit(self.font_small.render(more, True, TEXT_DIM), (x, y))
             y += 18
-        for route_str, count in self.dispatches[-3:]:
-            y = self._draw_wrapped_text(
-                surface, f"{count} x {route_str}", self.font_small, TEXT_MUTED, x, y, w
+
+        # The route currently being drawn
+        y += 4
+        drawing = len(self.route) > 1
+        heading = f"DRAWING ROUTE {len(self.plans) + 1}" if drawing else "NEW ROUTE"
+        surface.blit(self.font_heading.render(heading, True, TEXT_PRIMARY), (x, y))
+        y += 20
+        if drawing:
+            route_str = " > ".join(n.name for n in self.route) + " > ..."
+            y = self._draw_wrapped_text(surface, route_str, self.font_body, ACCENT_CYAN, x, y, w)
+            hint = f"Click a glowing person; reach {self.level.dest.name} to save."
+        else:
+            hint = (
+                f"Click people from {self.level.source.name} to {self.level.dest.name}; "
+                "it saves automatically."
             )
+        y = self._draw_wrapped_text(surface, hint, self.font_small, TEXT_DIM, x, y, w)
         y += 6
         pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 2)
         y += 12
@@ -924,10 +1097,10 @@ class NetworkGameUI:
         if footer_y > y + 8:
             pygame.draw.line(surface, PANEL_BORDER, (x, footer_y - 8), (rect.right - 16, footer_y - 8), 2)
             controls = [
-                "Click node: extend / cut back route",
-                "Space: send  |  Up/Down/wheel: amount",
-                "Enter/Right: step  |  P: auto-play",
-                "Right-click: clear  |  R: restart  |  D: debug",
+                "Click people: draw a route (saves at the end)",
+                "+/- or wheel on a route: pigeons per send",
+                "Space: Send All  |  Enter: step  |  P: play",
+                "Backspace: undo  |  Right-click: stop drawing",
             ]
             for i, line in enumerate(controls):
                 surface.blit(self.font_small.render(line, True, TEXT_DIM), (x, footer_y + i * 20))

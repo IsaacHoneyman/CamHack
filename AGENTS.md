@@ -31,29 +31,44 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Turn-based, not real time.** Everything is measured in ticks. `Simulation.step()` advances
   the world by exactly one tick. No timer.
 - **Edges** are two-way. `capacity` = packets per tick, shared by both directions. A packet sent
-  on tick t arrives on tick t+1. Each traversal has a `fail_chance` of being lost.
+  on tick t arrives on tick t+1. Each tick an edge has `fail_chance` of being down **for that
+  tick only**: everything arriving over it that tick is lost. It works again next tick.
 - **People (nodes)** have a `process_rate` in packets per tick (can be decimal, e.g. 0.5).
   A person takes their whole inbox as one batch and passes **nothing** on until the entire batch
   is processed. Packets arriving mid-batch wait for the next batch.
-- **Packets** only store their number. Route / ack status is tracked by the simulation.
+- **Packets** are individual and numbered 1..N. Each has a status in `Simulation.packets`
+  (`times_sent`, `last_sent`, `delivered`, `acked`). The `Packet` object itself only stores its
+  number; each copy in flight is tracked in `Simulation.trips`.
 - The level starts with `num_packets` packets at the source person.
-- The player can create **as many routes as they want** and choose how many packets go down each
-  (`Simulation.send(route, count)`), at any point in the game.
-- When a packet reaches the destination, an **ack** is sent back along the reversed route using
-  exactly the same rules as normal packets.
-- **Win:** every packet has reached the destination and its ack has come back to the source.
-  Fewer ticks is better.
-- Lost packets are never announced; the player infers them from missing acks. If no ack returns
-  within `ack_timeout` ticks, the packet goes back to the source's unsent pile to be resent.
-- People can crash and reboot (`crash_chance` per tick), losing what they hold. Crashed people
-  look identical to healthy ones in the UI (D key = debug reveal for development only).
+- **Sending:** `Simulation.send(route, packets, ack_route=None)`. `packets` is a list of specific
+  numbers, or an int = "next N unacked" (never-sent first, then oldest). Any number of routes,
+  at any time.
+- **Resending:** any un-acked packet can be sent again whenever the player likes; duplicate copies
+  in flight are fine. Acked packets can't be resent. Nothing is resent automatically.
+- **Acks** take their own route (`ack_route`, destination -> source), which can differ from the
+  data route. Defaults to the data route reversed. Acks follow exactly the same rules as data.
+- **Win:** every packet has been acked. Fewer ticks is better.
+- Lost packets are never announced; the player infers them from missing acks. `ack_timeout` is
+  only a display hint for when an unacked packet counts as overdue.
+- **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
+  crashed person loses everything they hold, drops anything that arrives, and **stays down until
+  the player reboots them**. `Simulation.reboot(node)` queues an attempt for the **next tick**,
+  which only sometimes works. The chance rises with each attempt during the same outage:
+  50% / 75% / 90% / 100% (placeholders, `reboot_chances` in `levels.py`). If it fails the person
+  stays down and must be rebooted again. Rebooting a healthy person takes them down immediately
+  and drops what they hold, so guessing wrong costs you.
+  Crashed people look identical to healthy ones in the UI (D key = debug reveal for development).
 
 ## UI (decided)
 
 - **Fullscreen-only** application. It doesn't need to support windowed/resizable layouts.
 - Visual style is the dark "coastal radar / airwave" look in `game/ui.py`.
-- Controls: click nodes to build a route, Space = send N, Up/Down/wheel = change N,
-  Enter/Right = step, P = auto-play, right-click = clear route, R = restart, Esc = quit.
+- Routes: click people from source to destination; reaching the destination **saves** the route
+  (own colour on the map, the panel and its pigeons) and starts a fresh one. Each saved route
+  has its own pigeon count (+/- or mouse wheel in the panel, x to delete).
+  **Send All** (Space) sends every route its count; earlier routes get first pick of unsent pigeons.
+- Controls: Enter/Right = step, P = auto-play, Backspace = undo last node,
+  right-click = stop drawing, R = restart, D = debug, Esc = quit.
 
 ## Code layout
 
