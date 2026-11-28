@@ -67,6 +67,11 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   interchangeable: a packet counts once it reaches any HQ, and its ack starts from the HQ it
   reached. Routes never pass through another HQ. Cats only guarantee a cat-free path to *some* HQ.
 - **Win:** every packet has been acked. Fewer ticks is better.
+- **Score** (`scoring.py`): a level scores `1000 * par / ticks` + 500 per star (exactly par =
+  2500). A **run** is Levels 1-5 from the title's Play (entering Level 1 from anywhere else starts
+  a new run); its score is the total, replaying a level keeps that level's best this run, a Ctrl+S
+  skip scores 0 and the tutorial isn't scored. The best run total is the **all-time high score**,
+  saved to `highscore.json` (git-ignored, per machine) after every level win.
 - Lost packets are never announced; the player infers them from missing acks. `ack_timeout` is
   only a display hint for when an unacked packet counts as overdue.
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
@@ -101,6 +106,10 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   puffins, 4 container port (ships, container stacks, gantry cranes) + pelicans, 5 flooded town
   at sunset (lighthouse on a flat islet) + ducks. Acks have a green halo + "ACK #n" tag, data a "#n" tag, reboot pigeons an
   amber halo + "REBOOT" tag.
+- **Title screen** (`game/screens.py`) on launch: "Pigeon Loss", the all-time high score, Play
+  (new run from Level 1) and Tutorial, over the current level's scenery with every bird flying by.
+- **Credits** roll after Level 5 (its win card's button is "Credits ▸"): the run's score (and NEW
+  HIGH SCORE!), then the team and every LLM that helped (`screens.CREDITS`). Click, or wait, to return to the title.
 - **Tutorial + five levels** (`LEVELS` in `levels.py`; 4 and 5 have 2 and 3 HQs), each with a par tick count: finish under par for 3
   stars, under 1.5x par for 2. Win screen has stars, confetti, Replay and Next Level.
 - **Tutorial ("Pigeon School")** is first and the game starts on it. A lesson card at the bottom of
@@ -167,12 +176,16 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   a red HALT sign shows over them (with "x2", "x3"... when halts are stacked) until it runs out.
   Halt them again to add a step. H again or right-click leaves halt mode.
 - **Sound** is synthesized in `game/sfx.py` (no files): plucked/woodblock/marimba tones, filtered
-  noise for wings and chomps, a formant meow; no raw square waves. M or the Sound button mutes.
+  noise for wings and chomps, a formant meow; no raw square waves. M mutes; the Settings menu has mute and a master volume (`Sfx.volume`).
+- **Settings** (top-bar button, far right; replaces the old Sound and Restart buttons) opens a
+  little menu: Sound on/off, Volume - / +, Restart level, and **Return to menu** (back to the
+  title; discards the current run, so in a scored level it asks for a second click). Clicking
+  anywhere else just closes it. **Ctrl+M** returns to the menu from anywhere (levels or credits).
 - **Scenery** (backdrops) is placed with `NetworkGameUI._scatter`: every piece has a footprint of
   circles that must stay inside the map, clear of people's whole bodies and the links, and clear
   of all other scenery, so nothing overlaps or gets cut off at the edge.
 - Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
-  cancel drawing · H then click a person = halt them for a step · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
+  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · 1-5 jump to a
   level · 0 or T tutorial · Ctrl+S skip level (counts as a win) · Esc quit.
 
 ## Code layout
@@ -185,6 +198,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 | `graph.py` | `Graph` - nodes by name + edges |
 | `simulation.py` | `Simulation` - all game rules; `send()`, `step()`, `won` |
 | `levels.py` | `LEVELS` (tutorial + 5 levels with par ticks); node positions are in pixels, UI rescales them |
+| `scoring.py` | Level score, all-time high score load/save (`highscore.json`) |
+| `game/screens.py` | Title screen and end credits |
 | `game/tutorial.py` | Tutorial lesson script: lessons, goals, highlights, scripted cat + crash |
 | `game/ui.py` | `NetworkGameUI` - all drawing, input and animation |
 | `game/sprites.py` | Cartoon people, pigeons and cat sprites |

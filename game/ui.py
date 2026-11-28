@@ -10,6 +10,8 @@ from edge import Edge
 from game.sfx import Sfx
 from game.sprites import CartoonSpriteBank
 from game.tutorial import Tutorial
+from game import screens
+from scoring import level_score, load_high_score, save_high_score
 from node import Node
 from packet import Packet
 
@@ -84,13 +86,18 @@ BUTTON_TIPS = {
     "step": ("Step  (Enter or →)", "Moves time on one tick."),
     "halt": ("Halt  (H)", "Then click someone: they hold their pigeons for one step."),
     "reboot": ("Awaken  (R or B)", "Then click someone asleep: a wake-up pigeon flies down your route to them."),
-    "sound": ("Sound  (M)", "Mute or unmute."),
-    "restart": ("Restart", "Start this level again."),
+    "settings": ("Settings", "Sound, restart this level, or go back to the menu (Ctrl+M)."),
+    "set_mute": ("Sound on / off  (M)", "Mute or unmute everything."),
+    "set_vol_minus": ("Quieter", "Turn the volume down."),
+    "set_vol_plus": ("Louder", "Turn the volume up."),
+    "set_restart": ("Restart level", "Start this level again."),
+    "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title screen. Your current run is discarded."),
     "replay": ("Replay  (R)", "Play this level again."),
     "next": ("Next level  (N)", "On to the next level."),
     "delete": ("Delete route  (Delete or X)", "Removes this route. Pigeons already flying on it carry on."),
 }
 ROUTE_POPUP_KEYS = ("route_minus", "route_plus", "route_send", "delete")
+SETTINGS_KEYS = ("set_mute", "set_vol_minus", "set_vol_plus", "set_restart", "set_menu")
 ASLEEP_COL = (150, 124, 236)   # crashed people: asleep
 
 
@@ -237,13 +244,25 @@ class NetworkGameUI:
         self._sea_cache: tuple | None = None
         self._park_cache: tuple | None = None
         self._backdrop_cache: tuple | None = None  # beach / storm levels
+        self.screen = "title"        # "title" (launch), "game", "credits" (after Level 5)
+        self.settings_open = False   # the top-bar Settings menu is showing
+        self._menu_confirm_at = -99.0  # "Return to menu" clicked once: click again to confirm
+        self.high_score = load_high_score()   # {"score", "date"}: best run total ever
+        self.run_scores: dict[int, int] = {}  # level index -> best score this run (Levels 1-5)
+        self.new_high = False        # this run has set a new all-time high score
+        self.credits_at = 0.0
         self.reset_level(0)
 
     # ------------------------------------------------------------------ state
 
     def reset_level(self, index: int | None = None) -> None:
+        prev = getattr(self, "level_index", None)
         if index is not None:
             self.level_index = index
+            if index == self._first_real_level() and prev != index:
+                self.run_scores, self.new_high = {}, False  # Level 1 from elsewhere: a new run
+        self._skipped = False     # Ctrl+S'd: no score for this level
+        self.last_score: int | None = None
         self.level = self.levels[self.level_index]()
         random.seed(2026 if self.level.tutorial else None)  # the tutorial plays out the same every time
         self.sim = self.level.new_simulation()
@@ -306,7 +325,25 @@ class NetworkGameUI:
 
     def next_level(self) -> None:
         nxt = self.level_index + 1
-        self.reset_level(nxt if nxt < len(self.levels) else self._first_real_level())
+        if nxt >= len(self.levels):  # finished Level 5: roll the credits
+            self.show_credits()
+            return
+        self.reset_level(nxt)
+
+    @property
+    def run_total(self) -> int:
+        return sum(self.run_scores.values())
+
+    def start_from_title(self, tutorial: bool) -> None:
+        """Title screen's Play (a fresh run from Level 1) or Tutorial."""
+        self.run_scores, self.new_high = {}, False
+        self.reset_level(0 if tutorial else self._first_real_level())
+        self.screen = "game"
+
+    def show_credits(self) -> None:
+        self.screen = "credits"
+        self.credits_at = self.elapsed
+        self.sfx.play("win")
 
     def _first_real_level(self) -> int:
         """Index of Level 1 (the tutorial, if any, comes before it)."""
@@ -1019,6 +1056,12 @@ class NetworkGameUI:
     def _win(self) -> None:
         self.over = True
         self.won_at = self.elapsed
+        if not self.level.tutorial:  # score it, and keep the all-time high score up to date
+            self.last_score = 0 if self._skipped else level_score(self.sim.tick, self.level.par_ticks)
+            self.run_scores[self.level_index] = max(self.run_scores.get(self.level_index, 0), self.last_score)
+            if self.run_total > self.high_score["score"]:
+                self.high_score = save_high_score(self.run_total)
+                self.new_high = True
         self.confetti = []
         self.sfx.play("win")
 
@@ -1027,7 +1070,8 @@ class NetworkGameUI:
         if self.over:
             return
         self.sim.force_win()
-        self.status_message = "Level skipped (Ctrl+S)."
+        self.status_message = "Level skipped (Ctrl+S): no score for this one."
+        self._skipped = True
         self._win()
 
     # --------------------------------------------------------------- input
@@ -1042,8 +1086,8 @@ class NetworkGameUI:
         y, x = top_bar.y + 14, top_bar.right - 14
         btns: dict[str, Button] = {}
         for key, w, label, enabled, accent in (
-            ("restart", 82, "Restart", True, ACCENT_BLUE),
-            ("sound", 80, "Muted" if self.sfx.muted else "Sound", self.sfx.enabled, ACCENT_BLUE),
+            ("settings", 104, "Close" if self.settings_open else "Settings", True,
+             ACCENT_CYAN if self.settings_open else ACCENT_BLUE),
             ("reboot", 86, "Cancel" if self.reboot_mode else "Awaken", live,
              ACCENT_RED if self.reboot_mode else ACCENT_AMBER),
             ("halt", 70, "Cancel" if self.halt_mode else "Halt", live,
@@ -1055,13 +1099,69 @@ class NetworkGameUI:
             btns[key] = Button(pygame.Rect(x, y, w, 36), label, enabled, accent)
             x -= 8
         btns.update(self._route_popup(self.layout_rects(*size)[1]))
+        if self.settings_open:
+            btns.update(self._settings_buttons(btns["settings"].rect))
         if self.over:
             w, h = size
             last = self.level_index + 1 >= len(self.levels)
             btns["next"] = Button(pygame.Rect(w // 2 + 8, h // 2 + 96, 210, 46),
-                                  "Play from Level 1" if last else "Next Level  →", True, ACCENT_GREEN)
+                                  "Credits  ▸" if last else "Next Level  →", True, ACCENT_GREEN)
             btns["replay"] = Button(pygame.Rect(w // 2 - 218, h // 2 + 96, 210, 46), "Replay (R)", True, ACCENT_BLUE)
         return btns
+
+    def _settings_panel(self, anchor: pygame.Rect) -> pygame.Rect:
+        panel = pygame.Rect(0, 0, 280, 236)
+        panel.topright = (anchor.right, anchor.bottom + 10)
+        return panel
+
+    def _settings_buttons(self, anchor: pygame.Rect) -> dict[str, Button]:
+        """The Settings menu's controls, in a card under the Settings button."""
+        p = self._settings_panel(anchor)
+        x, w = p.x + 16, p.w - 32
+        confirming = self.elapsed - self._menu_confirm_at < 3.0
+        snd = self.sfx.enabled
+        return {
+            "set_mute": Button(pygame.Rect(p.right - 16 - 96, p.y + 44, 96, 30),
+                               "Off" if self.sfx.muted else "On", snd,
+                               ACCENT_RED if self.sfx.muted else ACCENT_GREEN),
+            "set_vol_minus": Button(pygame.Rect(p.right - 16 - 96, p.y + 84, 30, 30), "-", snd and not self.sfx.muted),
+            "set_vol_plus": Button(pygame.Rect(p.right - 16 - 30, p.y + 84, 30, 30), "+", snd and not self.sfx.muted),
+            "set_restart": Button(pygame.Rect(x, p.y + 130, w, 34), "Restart level", True, ACCENT_BLUE),
+            "set_menu": Button(pygame.Rect(x, p.y + 172, w, 34),
+                               "Sure? Your run is lost - click again" if confirming else "Return to menu",
+                               True, ACCENT_RED),
+        }
+
+    def return_to_menu(self) -> None:
+        """Back to the title screen; the current run (its scores) is thrown away."""
+        self.run_scores, self.new_high = {}, False
+        self.settings_open = False
+        self._menu_confirm_at = -99.0
+        self.reboot_mode = self.halt_mode = False
+        self.screen = "title"
+        self.sfx.play("delete")
+
+    def _draw_settings(self, surface: pygame.Surface, btns: dict, mouse_pos) -> None:
+        if not self.settings_open or "set_mute" not in btns:
+            return
+        p = self._settings_panel(btns["settings"].rect)
+        draw_cartoon_panel(surface, p, bg=PANEL_BG, radius=14, shadow_offset=5)
+        pygame.draw.rect(surface, ACCENT_BLUE, p.inflate(-6, -6), width=2, border_radius=11)
+        x = p.x + 16
+        surface.blit(self.font_heading.render("SETTINGS", True, ACCENT_CYAN), (x, p.y + 14))
+        surface.blit(self.font_title.render("Sound", True, TEXT_PRIMARY), (x, p.y + 47))
+        surface.blit(self.font_title.render("Volume", True, TEXT_PRIMARY), (x, p.y + 87))
+        vol = btns["set_vol_minus"].rect
+        pct = self.font_heading.render(f"{round(self.sfx.volume * 100)}%", True,
+                                       TEXT_DIM if self.sfx.muted else TEXT_PRIMARY)
+        surface.blit(pct, pct.get_rect(center=((vol.right + btns["set_vol_plus"].rect.x) // 2, vol.centery)))
+        if not self.sfx.enabled:
+            n = self.font_small.render("(no sound device)", True, TEXT_DIM)
+            surface.blit(n, (x, p.y + 112))
+        for key in SETTINGS_KEYS:
+            btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
+        hint = self.font_small.render("M mute  ·  Ctrl+M menu", True, TEXT_DIM)
+        surface.blit(hint, hint.get_rect(midbottom=(p.centerx, p.bottom - 8)))
 
     def _route_popup(self, vp: pygame.Rect) -> dict[str, Button]:
         """While a route is picked, a little card beside it: [-] count [+], Send down it,
@@ -1113,6 +1213,12 @@ class NetworkGameUI:
                            btns[key].rect.collidepoint(mouse))
 
     def handle_event(self, event: pygame.event.Event, size: tuple[int, int]) -> None:
+        if self.screen == "title":
+            screens.title_event(self, event, size)
+            return
+        if self.screen == "credits":
+            screens.credits_event(self, event, size)
+            return
         if event.type == pygame.KEYUP:
             self._keys_held.discard(event.key)
             if event.key == pygame.K_s and self._skip_armed:
@@ -1200,6 +1306,10 @@ class NetworkGameUI:
                     self.tutorial.next_pressed()
                     return
             clicked = next((k for k, b in btns.items() if b.rect.collidepoint(event.pos)), None)
+            if self.settings_open and clicked not in SETTINGS_KEYS + ("settings",):
+                if not self._settings_panel(btns["settings"].rect).collidepoint(event.pos):
+                    self.settings_open = False  # clicked away: close the menu, nothing else
+                return
             on_card = self._popup_card is not None and self._popup_card.collidepoint(event.pos)
             if clicked not in ROUTE_POPUP_KEYS + ("send", "step") and not on_card:
                 lane = None if self.over else self._lane_at(event.pos, viewport)
@@ -1251,6 +1361,9 @@ class NetworkGameUI:
             if key == pygame.K_s and event.mod & pygame.KMOD_CTRL:
                 self._skip_armed = True  # skips when S is released, unless P joins in (Ctrl+S+P)
                 return
+            if key == pygame.K_m and event.mod & pygame.KMOD_CTRL:
+                self.return_to_menu()
+                return
             if key == pygame.K_m:
                 self._press("sound")
             elif key == pygame.K_r and self.over:
@@ -1290,9 +1403,23 @@ class NetworkGameUI:
             self.toggle_reboot_mode()
         elif key == "halt":
             self.toggle_halt_mode()
-        elif key == "sound":
+        elif key in ("sound", "set_mute"):
             muted = self.sfx.toggle_mute()
             self.status_message = "Sound off." if muted else "Sound on."
+        elif key == "settings":
+            self.settings_open = not self.settings_open
+            self._menu_confirm_at = -99.0
+        elif key in ("set_vol_minus", "set_vol_plus"):
+            v = self.sfx.change_volume(0.1 if key == "set_vol_plus" else -0.1)
+            self.status_message = f"Volume {round(v * 100)}%."
+        elif key == "set_restart":
+            self.settings_open = False
+            self.reset_level()
+        elif key == "set_menu":
+            if self.level.tutorial or self.elapsed - self._menu_confirm_at < 3.0:
+                self.return_to_menu()
+            else:
+                self._menu_confirm_at = self.elapsed  # a run's at stake: ask once more
         elif key in ("restart", "replay"):
             self.reset_level()
         elif key == "delete" and self.selected_plan in self.plans:
@@ -1411,6 +1538,8 @@ class NetworkGameUI:
 
     def update(self, dt: float) -> None:
         self.elapsed += dt
+        if self.screen != "game":
+            return  # title / credits animate off `elapsed` alone
         self.since_step += dt
         if self.tutorial is not None and not self.over:
             self.tutorial.update()
@@ -1430,6 +1559,12 @@ class NetworkGameUI:
     # ------------------------------------------------------------- drawing
 
     def draw(self, surface: pygame.Surface) -> None:
+        if self.screen == "title":
+            screens.draw_title(self, surface)
+            return
+        if self.screen == "credits":
+            screens.draw_credits(self, surface)
+            return
         size = surface.get_size()
         surface.fill(BG_COLOR)
         top_bar, viewport = self.layout_rects(*size)
@@ -1447,6 +1582,7 @@ class NetworkGameUI:
 
         if self.over:
             self._draw_game_over(surface, size, btns, mouse_pos)
+        self._draw_settings(surface, btns, mouse_pos)
         self._draw_button_tip(surface, btns, mouse_pos)
         self._update_cursor(btns, mouse_pos)
 
@@ -1490,7 +1626,7 @@ class NetworkGameUI:
     def _draw_button_tip(self, surface: pygame.Surface, btns: dict, mouse_pos: tuple[int, int]) -> None:
         """After a short hover, a tooltip under the button: its name and key, and what it does."""
         key = next((k for k, b in btns.items() if b.rect.collidepoint(mouse_pos) and k in BUTTON_TIPS), None)
-        if self.over and key not in ("next", "replay", "restart", "sound"):
+        if self.over and key not in ("next", "replay", "settings") + SETTINGS_KEYS:
             key = None  # the rest sit under the win card's shade
         if key != self._tip_key:
             self._tip_key, self._tip_since = key, self.elapsed
@@ -1576,7 +1712,7 @@ class NetworkGameUI:
         surface.blit(self.font_body.render(self.status_message, True, ACCENT_CYAN), (rect.x + 16, rect.y + 35))
         surface.set_clip(old_clip)
 
-        for key in ("send", "step", "halt", "reboot", "sound", "restart"):
+        for key in ("send", "step", "halt", "reboot", "settings"):
             btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
 
     def _draw_viewport(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
@@ -3182,7 +3318,11 @@ class NetworkGameUI:
                              f"{sum(s.times_sent for s in self.sim.packets.values())} sends  ·  "
                              f"{self.sim.lost} pigeons lost on the way", TEXT_MUTED, card.y + 226),
             (self.font_small, ["Beat par for 3 stars!", "So close. Under par gets 3 stars.", "Flawless."][
-                0 if self.stars == 1 else 1 if self.stars == 2 else 2], TEXT_DIM, card.y + 252),
+                0 if self.stars == 1 else 1 if self.stars == 2 else 2], TEXT_DIM, card.y + 252)
+            if self.last_score is None else
+            (self.font_heading, f"+{self.last_score:,} points  ·  run total {self.run_total:,}"
+                                + ("  ·  NEW HIGH SCORE!" if self.new_high else f"  ·  best ever {self.high_score['score']:,}"),
+             ACCENT_GREEN if self.new_high else ACCENT_CYAN, card.y + 254),
         ]
         for font, text, col, cy in lines:
             s = font.render(text, True, col)

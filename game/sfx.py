@@ -27,6 +27,7 @@ class Sfx:
     def __init__(self) -> None:
         self.enabled = False
         self.muted = False
+        self.volume = 0.8  # master volume 0..1 (the settings menu's - / +)
         self.sounds: dict[str, pygame.mixer.Sound] = {}
         try:
             if not pygame.mixer.get_init():
@@ -43,8 +44,12 @@ class Sfx:
     def play(self, name: str, volume: float = 1.0) -> None:
         if self.enabled and not self.muted and name in self.sounds:
             snd = self.sounds[name]
-            snd.set_volume(volume)
+            snd.set_volume(volume * self.volume)
             snd.play()
+
+    def change_volume(self, delta: float) -> float:
+        self.volume = round(max(0.0, min(1.0, self.volume + delta)), 2)
+        return self.volume
 
     def toggle_mute(self) -> bool:
         self.muted = not self.muted
