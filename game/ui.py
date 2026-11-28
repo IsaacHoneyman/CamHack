@@ -61,6 +61,16 @@ DEFAULT_ROUTE_COUNT = 5
 PLAN_ROW_H = 48
 MAX_PLAN_ROWS = 6
 
+EDGE_FAILED_COL = (255, 60, 60)  # debug-only flash for failed links
+
+# Packet chip states for the selector grid
+CHIP_UNSENT = (96, 118, 148)      # grey-blue: never sent
+CHIP_INFLIGHT = (248, 190, 72)    # amber: sent, in flight
+CHIP_DELIVERED = (96, 168, 255)   # blue: delivered but no ack yet
+CHIP_ACKED = (86, 224, 146)       # green: acked
+CHIP_SELECTED = (255, 255, 255)   # white outline: selected for manual send
+CHIP_TIMEDOUT = (242, 96, 108)    # red ring: timed out (overdue)
+
 
 def lerp_colour(
     a: tuple[int, int, int], b: tuple[int, int, int], t: float
@@ -140,10 +150,17 @@ class RoutePlan:
     count: int
     colour: tuple[int, int, int]
     sent: int = 0
+    ack_route: list[Node] | None = None  # None = reversed data route
 
     @property
     def label(self) -> str:
         return " > ".join(n.name for n in self.nodes)
+
+    @property
+    def ack_label(self) -> str:
+        if self.ack_route is None:
+            return "reverse"
+        return " > ".join(n.name for n in self.ack_route)
 
 
 @dataclass
@@ -168,6 +185,11 @@ class NetworkGameUI:
     status_message: str = ""
     _bounds: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
     sprites: CartoonSpriteBank = field(init=False)
+    # Packet selection for manual sends
+    selected_packets: set[int] = field(default_factory=set)
+    # Ack route drawing state
+    drawing_ack_for: RoutePlan | None = None  # which plan we're drawing an ack route for
+    ack_draw_route: list[Node] = field(default_factory=list)  # partial ack route being drawn
 
     def __post_init__(self) -> None:
         pygame.font.init()
@@ -194,6 +216,9 @@ class NetworkGameUI:
         self.since_step = PIGEON_FLIGHT_SECONDS
         self.plans = []
         self.next_colour = 0
+        self.selected_packets = set()
+        self.drawing_ack_for = None
+        self.ack_draw_route = []
         self.status_message = (
             f"Click people from {self.level.source.name} to {self.level.dest.name} to draw a "
             "route. Draw as many as you like, set counts, then Send All."
@@ -202,6 +227,11 @@ class NetworkGameUI:
 
     def clear_route(self) -> None:
         """Abandon the route currently being drawn."""
+        if self.drawing_ack_for is not None:
+            self.drawing_ack_for = None
+            self.ack_draw_route = []
+            self.status_message = "Cancelled ack route drawing."
+            return
         self.route = [self.level.source]
         self.status_message = "Stopped drawing. Click a neighbour of the source to start a route."
 
@@ -221,9 +251,10 @@ class NetworkGameUI:
             by = row.y + 9
             rows.append((plan, {
                 "row": row,
-                "minus": pygame.Rect(row.right - 112, by, 24, 24),
-                "count": pygame.Rect(row.right - 88, by, 34, 24),
-                "plus": pygame.Rect(row.right - 54, by, 24, 24),
+                "minus": pygame.Rect(row.right - 136, by, 24, 24),
+                "count": pygame.Rect(row.right - 112, by, 34, 24),
+                "plus": pygame.Rect(row.right - 78, by, 24, 24),
+                "ack": pygame.Rect(row.right - 52, by, 24, 24),
                 "remove": pygame.Rect(row.right - 28, by, 24, 24),
             }))
         return rows
@@ -330,7 +361,11 @@ class NetworkGameUI:
         return edges
 
     def send_all(self) -> None:
-        """Send every saved route its count of pigeons (earlier routes get first pick)."""
+        """Send every saved route its count of pigeons (earlier routes get first pick).
+
+        If specific packets are selected in the grid, those are sent instead of
+        the auto-pick.  Ack routes from the plan are forwarded to `sim.send`.
+        """
         if self.over:
             return
         if not self.plans:
@@ -339,19 +374,40 @@ class NetworkGameUI:
                 f"to {self.level.dest.name}."
             )
             return
-        if not self.sim.unsent:
-            self.status_message = "No pigeons left to send. Step until acks return or time out."
-            return
-        total = used = 0
-        for plan in self.plans:
-            n = self.sim.send(plan.nodes, plan.count)
-            plan.sent += n
-            total += n
-            used += n > 0
-        self.status_message = (
-            f"Dispatched {total} pigeon{'s' if total != 1 else ''} over {used} "
-            f"route{'s' if used != 1 else ''}. Step (Enter) or Play to fly them."
-        )
+
+        use_selection = bool(self.selected_packets)
+        if use_selection:
+            # Manual packet selection: distribute selected packets across routes
+            remaining = list(self.selected_packets)
+            total = used = 0
+            for plan in self.plans:
+                if not remaining:
+                    break
+                batch = remaining[:plan.count]
+                remaining = remaining[plan.count:]
+                n = self.sim.send(plan.nodes, batch, ack_route=plan.ack_route)
+                plan.sent += n
+                total += n
+                used += n > 0
+            self.selected_packets.clear()
+            self.status_message = (
+                f"Sent {total} selected pigeon{'s' if total != 1 else ''} over {used} "
+                f"route{'s' if used != 1 else ''}. Step (Enter) to fly them."
+            )
+        else:
+            if not self.sim.unsent:
+                self.status_message = "No pigeons left to send. Step until acks return or time out."
+                return
+            total = used = 0
+            for plan in self.plans:
+                n = self.sim.send(plan.nodes, plan.count, ack_route=plan.ack_route)
+                plan.sent += n
+                total += n
+                used += n > 0
+            self.status_message = (
+                f"Dispatched {total} pigeon{'s' if total != 1 else ''} over {used} "
+                f"route{'s' if used != 1 else ''}. Step (Enter) or Play to fly them."
+            )
 
     def change_plan_count(self, plan: RoutePlan, delta: int) -> None:
         plan.count = max(1, min(self.level.num_packets, plan.count + delta))
@@ -415,13 +471,23 @@ class NetworkGameUI:
                     if rects["plus"].collidepoint(event.pos):
                         self.change_plan_count(plan, 1)
                         return
+                    if rects["ack"].collidepoint(event.pos):
+                        self._start_ack_route_draw(plan)
+                        return
                     if rects["remove"].collidepoint(event.pos):
                         self.remove_plan(plan)
                         return
 
+                # Packet chip grid click (handled before node clicks)
+                if self._handle_packet_chip_click(event.pos, inspector):
+                    return
+
                 node, edge = self.hit_test(event.pos, viewport)
                 if node is not None:
-                    self._handle_node_click(node)
+                    if self.drawing_ack_for is not None:
+                        self._handle_ack_route_click(node)
+                    else:
+                        self._handle_node_click(node)
                 elif edge is not None:
                     self.selected_edge = edge
                     self.selected_node = None
@@ -449,6 +515,11 @@ class NetworkGameUI:
             elif event.key == pygame.K_BACKSPACE and not self.over and len(self.route) > 1:
                 removed = self.route.pop()
                 self.status_message = f"Stepped back from {removed.name}."
+            elif event.key == pygame.K_b and not self.over:
+                # Reboot the selected/hovered person
+                node = self.hovered_node or self.selected_node
+                if node is not None and node is not self.level.source and node is not self.level.dest:
+                    self._do_reboot(node)
 
     def _handle_node_click(self, node: Node) -> None:
         self.selected_node = node
@@ -484,6 +555,111 @@ class NetworkGameUI:
             self._save_drawn_route()
         else:
             self.status_message = f"Added {node.name}. Keep going to {self.level.dest.name}."
+
+    # ---- Reboot ----
+
+    def _do_reboot(self, node: Node) -> None:
+        """Request a reboot of a person. The player doesn't know if they're crashed."""
+        if node is self.level.source or node is self.level.dest:
+            self.status_message = f"Can't reboot {node.name} (source/destination)."
+            return
+        if self.sim.reboot(node):
+            chance = int(self.sim.reboot_chance(node) * 100)
+            self.status_message = (
+                f"Rebooting {node.name}... attempt next tick ({chance}% chance). "
+                "Warning: rebooting a healthy person knocks them offline!"
+            )
+        else:
+            self.status_message = f"{node.name} already has a reboot pending."
+
+    # ---- Ack route drawing ----
+
+    def _start_ack_route_draw(self, plan: RoutePlan) -> None:
+        """Begin drawing a custom ack route for a plan (dest → source)."""
+        if self.drawing_ack_for is plan and plan.ack_route is not None:
+            # Toggle off: revert to reversed data route
+            plan.ack_route = None
+            self.drawing_ack_for = None
+            self.ack_draw_route = []
+            self.status_message = f"Ack route reset to reverse for Route {self.plans.index(plan) + 1}."
+            return
+        self.drawing_ack_for = plan
+        self.ack_draw_route = [self.level.dest]
+        self.status_message = (
+            f"Drawing ACK route for Route {self.plans.index(plan) + 1}: "
+            f"click people from {self.level.dest.name} to {self.level.source.name}."
+        )
+
+    def _handle_ack_route_click(self, node: Node) -> None:
+        """Click a node while drawing an ack route."""
+        if not self.ack_draw_route:
+            return
+        tail = self.ack_draw_route[-1]
+        if node is tail:
+            return
+        if node in self.ack_draw_route:
+            idx = self.ack_draw_route.index(node)
+            self.ack_draw_route = self.ack_draw_route[:idx + 1]
+            self.status_message = f"Ack route trimmed back to {node.name}."
+            return
+        if tail.edge_to(node) is None:
+            self.status_message = f"{node.name} is not next to {tail.name}."
+            return
+        self.ack_draw_route.append(node)
+        if node is self.level.source:
+            # Ack route complete
+            plan = self.drawing_ack_for
+            plan.ack_route = list(self.ack_draw_route)
+            idx = self.plans.index(plan) + 1
+            self.status_message = f"Ack route set for Route {idx}: {plan.ack_label}"
+            self.drawing_ack_for = None
+            self.ack_draw_route = []
+        else:
+            self.status_message = (
+                f"Ack route: {' > '.join(n.name for n in self.ack_draw_route)} > ... "
+                f"(reach {self.level.source.name} to save)"
+            )
+
+    # ---- Packet selection grid ----
+
+    def _packet_chip_rects(self, inspector: pygame.Rect) -> list[tuple[int, pygame.Rect]]:
+        """Returns (packet_number, rect) for each chip in the grid."""
+        # Position the grid below the telemetry section
+        x = inspector.x + 16
+        w = inspector.w - 32
+        chip_size = 26
+        gap = 4
+        cols = max(1, w // (chip_size + gap))
+        # We need to find where the grid actually starts; use a fixed offset from
+        # the inspector top — the draw code puts it at a dynamic y, but for hit
+        # testing we compute the same y. We store it on each draw frame instead.
+        base_y = getattr(self, '_packet_grid_y', inspector.y + 500)
+        rects = []
+        for i in range(self.sim.num_packets):
+            num = i + 1
+            col = i % cols
+            row = i // cols
+            cx = x + col * (chip_size + gap)
+            cy = base_y + row * (chip_size + gap)
+            rects.append((num, pygame.Rect(cx, cy, chip_size, chip_size)))
+        return rects
+
+    def _handle_packet_chip_click(self, pos: tuple[int, int], inspector: pygame.Rect) -> bool:
+        """Toggle packet selection when clicking a chip. Returns True if handled."""
+        for num, rect in self._packet_chip_rects(inspector):
+            if rect.collidepoint(pos):
+                status = self.sim.packets[num]
+                if status.acked:
+                    self.status_message = f"Packet #{num} already acked."
+                    return True
+                if num in self.selected_packets:
+                    self.selected_packets.discard(num)
+                    self.status_message = f"Deselected packet #{num}."
+                else:
+                    self.selected_packets.add(num)
+                    self.status_message = f"Selected packet #{num}. Send All to dispatch selected."
+                return True
+        return False
 
     def update(self, dt: float) -> None:
         self.elapsed += dt
