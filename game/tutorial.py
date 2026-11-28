@@ -128,6 +128,8 @@ class Tutorial:
         if key == "resend":
             return [("chips",)]
         if key == "crash" and self.crashed is not None:
+            if self.crashed.reboot_pending:  # reboot pigeon sent: now step until it lands
+                return [("button", "step")]
             return [("node", self.crashed)] if ui.reboot_mode else [("button", "reboot")]
         return []
 

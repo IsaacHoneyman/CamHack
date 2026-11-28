@@ -1100,7 +1100,7 @@ class NetworkGameUI:
                 return
             if self._handle_packet_chip_click(event.pos, inspector):
                 return
-            node, edge = self.hit_test(event.pos, viewport)
+            node, _ = self.hit_test(event.pos, viewport)
             drawing = self.drawing_back or len(self.route) > 1
             lane = None if (node or drawing) else self._lane_at(event.pos, viewport)
             if node is not None and self.reboot_mode:
@@ -1114,9 +1114,7 @@ class NetworkGameUI:
             elif lane is not None:
                 plan, leg, i = lane
                 self.drag = {"plan": plan, "leg": leg, "i": i, "start": event.pos, "moved": False}
-            elif edge is not None:
-                self.selected_edge, self.selected_node = edge, None
-            else:
+            else:  # empty ground, or a bare line that's on no route: nothing to click there
                 self.selected_plan = None
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3 and not self.over:
