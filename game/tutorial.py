@@ -47,6 +47,10 @@ LESSONS = [
            "Cats sit on a line and snatch a pigeon every tick they're there. Drag your route's "
            "thick line (grab it anywhere along it) onto another person to bend it around the cat. "
            "The thin arrowed line beside it is where the ACKs fly home."),
+    Lesson("halt", "This cat won't stay long",
+           "Another cat, on {halt_from} > {halt_to}, but it only hunts for 2 more ticks (count its "
+           "paw dots): not worth a detour. Press H (or Halt), then click {halt_from}: they hold "
+           "their pigeons for one step instead of flying them into the cat. Then Step until the cat leaves."),
     Lesson("resend", "Resend lost pigeons",
            "Lost pigeons are never announced: you only notice a missing ACK. Click a chip in the "
            "PIGEONS panel that isn't green yet, then press Send to send that one again."),
@@ -60,6 +64,7 @@ LESSONS = [
 ]
 
 CAT_HOLD_TICKS = 3  # the lesson's cat keeps at least this many ticks left until you dodge it
+HALT_CAT_TICKS = 2  # the halt lesson's cat: two more hunting ticks, held there until you halt
 
 
 class Tutorial:
@@ -70,6 +75,9 @@ class Tutorial:
         self.completed_at = -99.0   # ui.elapsed when the last lesson was completed ("Nice!")
         self.cat_edge = None        # the scripted cat's line
         self.crashed = None         # the scripted crash's person
+        self.halt_cat = None        # the halt lesson's cat line...
+        self.halt_from = None       # ...and the person sending into it
+        self.halted_once = False    # the player halted them
         self._next_pressed = False
 
     # ---- what the UI shows
@@ -88,6 +96,8 @@ class Tutorial:
             hq=level.dest.name,
             crashed=self.crashed.name if self.crashed is not None else "Someone",
             total=level.num_packets,
+            halt_from=self.halt_from.name if self.halt_from is not None else "them",
+            halt_to=self.halt_cat.other(self.halt_from).name if self.halt_cat is not None else "",
         )
 
     @property
@@ -111,6 +121,10 @@ class Tutorial:
             return [("button", "step")]
         if key == "cat" and self.cat_edge is not None:
             return [("cat", self.cat_edge)]
+        if key == "halt" and self.halt_cat is not None:
+            if self.halted_once:
+                return [("button", "step")]
+            return [("cat", self.halt_cat), ("node", self.halt_from) if ui.halt_mode else ("button", "halt")]
         if key == "resend":
             return [("chips",)]
         if key == "crash" and self.crashed is not None:
@@ -136,6 +150,11 @@ class Tutorial:
             return
         if self.lesson.key == "cat" and self.cat_edge is not None:
             self.cat_edge.cat_ticks = max(self.cat_edge.cat_ticks, CAT_HOLD_TICKS)
+        if self.lesson.key == "halt" and self.halt_cat is not None:
+            if self.halt_from in self.ui.sim.halted:
+                self.halted_once = True
+            if not self.halted_once:  # the cat waits for you to halt before counting down
+                self.halt_cat.cat_ticks = max(self.halt_cat.cat_ticks, HALT_CAT_TICKS)
         while not self.finished and self._done():
             self._advance()
 
@@ -155,6 +174,8 @@ class Tutorial:
             return bool(sim.acked)
         if key == "cat":
             return bool(ui.plans) and not any(self.cat_edge in self._plan_edges(p) for p in ui.plans)
+        if key == "halt":
+            return self.halt_cat is None or (self.halted_once and not self.halt_cat.has_cat)
         if key == "resend":  # nothing left to resend also counts
             return any(s.times_sent >= 2 for s in sim.packets.values()) or sim.won
         if key == "crash":
@@ -183,6 +204,10 @@ class Tutorial:
             self.cat_edge = self._pick_cat_edge()
             sim.place_cat(self.cat_edge, CAT_HOLD_TICKS + 1)
             ui.scripted_cat(self.cat_edge)
+        elif key == "halt":
+            self.halt_from, self.halt_cat = self._pick_halt_spot()
+            sim.place_cat(self.halt_cat, HALT_CAT_TICKS)
+            ui.scripted_cat(self.halt_cat)
         elif key == "crash":
             self.crashed = self._pick_crash()
             sim.crash(self.crashed)
@@ -212,6 +237,18 @@ class Tutorial:
             return a.edge_to(b)
         nodes = level.graph.nodes
         return nodes["Ana"].edge_to(nodes["Cleo"])
+
+    def _pick_halt_spot(self):
+        """(person, line) for the halt lesson: a hop on the player's first route, from
+        someone holding pigeons if possible, and not the earlier cat's line."""
+        level = self.ui.level
+        path = self.ui.plans[0].nodes if self.ui.plans else [level.source, level.graph.nodes["Ana"]]
+        hops = [(a, b) for a, b in zip(path, path[1:]) if a.edge_to(b) is not self.cat_edge]
+        hops = hops or list(zip(path, path[1:]))
+        busy = [(a, b) for a, b in hops if a.current_packets]
+        relay = [(a, b) for a, b in hops if a is not level.source]
+        a, b = (busy or relay or hops)[0]
+        return a, a.edge_to(b)
 
     def _pick_crash(self):
         """The last helper on the player's first route (nearest HQ)."""

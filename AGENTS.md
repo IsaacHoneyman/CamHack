@@ -66,6 +66,12 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
   crashed person **keeps the pigeons they hold** (frozen, resumed after a successful reboot),
   drops anything that arrives while down, and **stays down until a reboot pigeon fixes them**.
+- **Halting:** `Simulation.halt(node)` holds a person for the **next step only**: they still
+  receive and process pigeons but send nothing (their outbox waits a tick), then carry on. Calling
+  it again before the step cancels; halts clear after every step. Any person can be halted,
+  You included. Use: a cat's paw dots show how many steps it will hunt; pigeons already flying
+  into it can't be saved, but halting the sender keeps the next batch out of its last tick
+  instead of taking a long detour.
 - **Reboots are targeted and always work:** `Simulation.reboot(node)` sends a **reboot pigeon**
   from the source to that person (not source/destination; one at a time per person), along the
   shortest path avoiding crashed people and cats where possible. Reboot pigeons **jump every
@@ -88,12 +94,13 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Tutorial ("Pigeon School")** is first and the game starts on it. A lesson card at the bottom of
   the map teaches one mechanic at a time and waits for the player to do it, with a pulsing ring +
   arrow on what to use: welcome, draw a route (click HQ), way back (click HQ again), Send, Step
-  (batches), first ACK, a cat (drag the route around it), resend (pick a chip + Send), a crash
+  (batches), first ACK, a cat (drag the route around it), a short-stay cat (halt the person
+  sending into it), resend (pick a chip + Send), a crash
   (R + click them), finish. Its map has **no random cats or crashes**: the script in
-  `game/tutorial.py` places its one cat and one crash itself (`Simulation.place_cat` /
+  `game/tutorial.py` places its two cats and one crash itself (`Simulation.place_cat` /
   `Simulation.crash`), so it plays out the same every time. The win screen waits for the last
   lesson. "Skip tutorial" on the card (or Ctrl+S) jumps to Level 1.
-- A **how-to-play card** shows on launch when not starting on the tutorial (H or ? reopens it). Each level opens with a title banner.
+- A **how-to-play card** shows on launch when not starting on the tutorial (? reopens it). Each level opens with a title banner.
 - **Drawing routes (waypoints):** click any person and the route finds the shortest way there
   (dashed preview while you hover). Click HQ to finish the trip out; then click HQ again for the
   same way back, or click people to choose a different way home and finish on You. Each finished
@@ -126,9 +133,11 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Reboot:** press R (or B, or the top-bar Reboot button, which turns into Cancel) to arm
   reboot mode (crosshair pointer), then click a person to send them a reboot pigeon. R again or
   right-click cancels. The target shows a "REBOOT COMING" tag, then REBOOTED! when it lands.
+- **Halt:** press H (or the top-bar Halt button, which turns into Cancel), then click a person:
+  a red HALT sign shows over them until the step happens. H again or right-click cancels.
 - **Sound** is synthesized in `game/sfx.py` (no files); M or the Sound button mutes.
 - Controls: click people = draw route · drag a route line = reroute · Split = copy a route · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
-  cancel drawing · H help · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
+  cancel drawing · H then click a person = halt them for a step · ? help · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
   level · 0 or T tutorial · Ctrl+S skip level (counts as a win) · D debug (shows crashed people) · Esc quit.
 
 ## Code layout

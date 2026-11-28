@@ -253,6 +253,7 @@ class NetworkGameUI:
         self.selected_edge: Edge | None = None
         self.drag: dict | None = None            # dragging a route line to reroute it
         self.reboot_mode = False                 # armed by R: next person clicked gets rebooted
+        self.halt_mode = False                   # armed by H: next person clicked holds for a step
         self.hover_lane: tuple | None = None     # (plan, leg, hop) under the mouse
         self.hover_cat: Edge | None = None
         self.selected_plan: RoutePlan | None = None
@@ -402,7 +403,7 @@ class NetworkGameUI:
         """The bit that would be added if you clicked the person under the mouse."""
         node = self.hovered_node
         path = self.active_path()
-        if node is None or self.over or self.drag is not None or self.reboot_mode or node in path:
+        if node is None or self.over or self.drag is not None or self.reboot_mode or self.halt_mode or node in path:
             return None
         return self._waypoint_path(path, node)
 
@@ -810,12 +811,35 @@ class NetworkGameUI:
         self.plans.remove(plan)
         self.status_message = f"Removed route {plan.label}."
 
+    def toggle_halt_mode(self) -> None:
+        """H / the Halt button: arm (or disarm) halt mode; the next person clicked holds
+        their pigeons for one step."""
+        if self.over:
+            return
+        self.halt_mode = not self.halt_mode
+        self.reboot_mode = False
+        self.status_message = (
+            "Halt: click the person who should hold their pigeons for one step (H or right-click to cancel)."
+            if self.halt_mode else "Halt cancelled.")
+
+    def halt(self, node: Node) -> None:
+        """Halt (or un-halt) `node` for the next step (halt mode's click)."""
+        self.halt_mode = False
+        if self.sim.halt(node):
+            self.sfx.play("click")
+            self._popup("HALT!", ACCENT_RED, ("node", node))
+            self.status_message = (f"{node.name} will hold their pigeons on the next step, then carry on. "
+                                   "(H + click them again to cancel.)")
+        else:
+            self.status_message = f"{node.name} is no longer halted."
+
     def toggle_reboot_mode(self) -> None:
         """R / B / the Reboot button: arm (or disarm) reboot mode; the next person
         clicked gets a reboot pigeon."""
         if self.over:
             return
         self.reboot_mode = not self.reboot_mode
+        self.halt_mode = False
         self.status_message = (
             "Reboot: click the person to send a reboot pigeon to (R or right-click to cancel)."
             if self.reboot_mode else "Reboot cancelled.")
@@ -943,6 +967,8 @@ class NetworkGameUI:
             ("sound", 80, "Muted" if self.sfx.muted else "Sound", self.sfx.enabled, ACCENT_BLUE),
             ("reboot", 86, "Cancel" if self.reboot_mode else "Reboot", live,
              ACCENT_RED if self.reboot_mode else ACCENT_AMBER),
+            ("halt", 70, "Cancel" if self.halt_mode else "Halt", live,
+             ACCENT_RED if self.halt_mode else ACCENT_AMBER),
             ("step", 70, "Step", live, ACCENT_CYAN),
             ("send", 150, send_label, planned > 0 and live, ACCENT_GREEN),
         ):
@@ -1080,6 +1106,9 @@ class NetworkGameUI:
             if node is not None and self.reboot_mode:
                 self.reboot(node)
                 return
+            if node is not None and self.halt_mode:
+                self.halt(node)
+                return
             if node is not None:
                 self._click_person(node)
             elif lane is not None:
@@ -1097,6 +1126,9 @@ class NetworkGameUI:
             if self.reboot_mode:
                 self.toggle_reboot_mode()
                 return
+            if self.halt_mode:
+                self.toggle_halt_mode()
+                return
             self.cancel_draft()
 
         elif event.type == pygame.MOUSEWHEEL and not self.over:
@@ -1110,7 +1142,7 @@ class NetworkGameUI:
             if key == pygame.K_s and event.mod & pygame.KMOD_CTRL:
                 self._skip_armed = True  # skips when S is released, unless P joins in (Ctrl+S+P)
                 return
-            if key in (pygame.K_h, pygame.K_SLASH, pygame.K_QUESTION):
+            if key in (pygame.K_SLASH, pygame.K_QUESTION):
                 self.show_help = True
             elif key == pygame.K_m:
                 self._press("sound")
@@ -1136,6 +1168,8 @@ class NetworkGameUI:
                 self.undo()
             elif key in (pygame.K_r, pygame.K_b):
                 self.toggle_reboot_mode()
+            elif key == pygame.K_h:
+                self.toggle_halt_mode()
 
     def _press(self, key: str) -> None:
         if key == "send":
@@ -1144,6 +1178,8 @@ class NetworkGameUI:
             self.step()
         elif key == "reboot":
             self.toggle_reboot_mode()
+        elif key == "halt":
+            self.toggle_halt_mode()
         elif key == "sound":
             muted = self.sfx.toggle_mute()
             self.status_message = "Sound off." if muted else "Sound on."
@@ -1333,7 +1369,7 @@ class NetworkGameUI:
             or (not self.over and (self.hovered_node or self.hover_cat or self.hover_lane
                                    or self.drag is not None)))
         want = pygame.SYSTEM_CURSOR_HAND if clickable else pygame.SYSTEM_CURSOR_ARROW
-        if self.reboot_mode and not self.over and not self.show_help:
+        if (self.reboot_mode or self.halt_mode) and not self.over and not self.show_help:
             want = pygame.SYSTEM_CURSOR_CROSSHAIR
         if want != self._cursor or self.elapsed - self._cursor_set_at > 1.0:
             try:
@@ -1380,7 +1416,7 @@ class NetworkGameUI:
         surface.blit(self.font_small.render(self.status_message, True, ACCENT_CYAN), (rect.x + 16, rect.y + 36))
         surface.set_clip(old_clip)
 
-        for key in ("send", "step", "reboot", "sound", "restart", "help"):
+        for key in ("send", "step", "halt", "reboot", "sound", "restart", "help"):
             btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
 
     def _draw_viewport(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
@@ -2293,7 +2329,15 @@ class NetworkGameUI:
         if self.drag is not None or self.over or not vp.collidepoint(self.mouse):
             return
         mx, my = self.mouse
-        if self.reboot_mode:
+        if self.halt_mode:
+            node = self.hovered_node
+            if node is None:
+                tip = "Click someone to halt them for a step"
+            elif node in self.sim.halted:
+                tip = f"Un-halt {node.name}"
+            else:
+                tip = f"Halt {node.name}: they hold their pigeons next step"
+        elif self.reboot_mode:
             node = self.hovered_node
             if node is None:
                 tip = "Click someone to reboot them"
@@ -2444,6 +2488,15 @@ class NetworkGameUI:
             pygame.draw.circle(surface, ACCENT_AMBER, q_pos, 10)
             pygame.draw.circle(surface, OUTLINE, q_pos, 10, width=2)
             surface.blit(q_txt, q_txt.get_rect(center=q_pos))
+
+        if node in self.sim.halted:  # stop sign above their head until the step happens
+            sx, sy = pos[0] - 30, pos[1] - 58
+            octo = [(sx + 13 * math.cos(math.pi / 8 + k * math.pi / 4),
+                     sy + 13 * math.sin(math.pi / 8 + k * math.pi / 4)) for k in range(8)]
+            pygame.draw.polygon(surface, (214, 48, 58), octo)
+            pygame.draw.polygon(surface, OUTLINE, octo, 2)
+            st = self.font_badge.render("HALT", True, (255, 255, 255))
+            surface.blit(st, st.get_rect(center=(sx, sy)))
 
         if node.reboot_pending:
             rb_surf = self.font_badge.render("⟳ REBOOT COMING", True, OUTLINE)
@@ -2856,7 +2909,7 @@ class NetworkGameUI:
             for i, line in enumerate((
                 "Click people: draw  ·  Drag a route: reroute",
                 "Split: copy a route  ·  R + click: reboot",
-                "Space send  ·  Enter step  ·  H help",
+                "Space send  ·  Enter step  ·  H + click: halt  ·  ? help",
             )):
                 surface.blit(self.font_small.render(line, True, TEXT_DIM), (x, footer_y + i * 18))
 
@@ -3072,7 +3125,7 @@ class NetworkGameUI:
         shade = pygame.Surface(size, pygame.SRCALPHA)
         shade.fill((10, 16, 26, 190))
         surface.blit(shade, (0, 0))
-        card = pygame.Rect(w // 2 - 400, h // 2 - 290, 800, 580)
+        card = pygame.Rect(w // 2 - 400, h // 2 - 322, 800, 644)
         draw_cartoon_panel(surface, card, bg=PANEL_BG, radius=18, shadow_offset=6)
         pygame.draw.rect(surface, ACCENT_CYAN, card.inflate(-8, -8), width=3, border_radius=15)
         t = self.font_huge.render("Pigeon Airwave Network", True, TEXT_PRIMARY)
@@ -3092,6 +3145,9 @@ class NetworkGameUI:
             (EDGE_CAT_GLOW, "Dodge the cats",
              "Cats sit on lines and snatch a pigeon a tick. Drag a route's line onto someone to bend "
              "it round them, or Split a route to spread your pigeons."),
+            (ACCENT_AMBER, "Halt instead of detouring",
+             "A cat leaving soon? Press H, then click the person before it: they hold their pigeons "
+             "for one step instead of sending them into the cat."),
             (ACCENT_RED, "People crash... silently",
              "Crashed people look stuck buffering. Press R, then click someone: a reboot pigeon flies to them, skips queues and always works. They keep their pigeons."),
             (ACCENT_BLUE, "Beat par",
@@ -3108,7 +3164,7 @@ class NetworkGameUI:
             self._draw_wrapped_text(surface, body, self.font_body, TEXT_MUTED, card.x + 92, y + 26, card.w - 130)
             y += 66
         k = self.font_body.render(
-            "Space send  ·  Enter step  ·  R reboot  ·  Backspace undo  ·  Right-click cancel  ·  M mute  ·  H help",
+            "Space send  ·  Enter step  ·  H halt  ·  R reboot  ·  Backspace undo  ·  Right-click cancel  ·  M mute  ·  ? help",
             True, TEXT_DIM)
         surface.blit(k, k.get_rect(centerx=w // 2, bottom=card.bottom - 40))
         go = self.font_title.render("Click anywhere to play", True, ACCENT_AMBER)
