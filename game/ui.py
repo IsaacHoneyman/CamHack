@@ -21,9 +21,7 @@ PANEL_INNER = (22, 35, 56)
 PANEL_BORDER = (58, 84, 120)
 
 SEA_BG = (34, 98, 148)
-SEA_BAND = (42, 114, 168)
 WAVE_FOAM = (228, 246, 255)
-CLOUD_FILL = (238, 247, 255)
 SAND_COL = (238, 208, 146)
 GRASS_COL = (102, 196, 114)
 GRASS_DOWN = (196, 92, 98)
@@ -47,7 +45,8 @@ NODE_RADIUS = 28
 
 PIGEON_FLIGHT_SECONDS = 0.45   # how long the flight animation takes after a step
 AUTO_STEP_SECONDS = 0.6        # time between ticks while auto-play is on
-POUNCE_SECONDS = 1.1           # cat-catches-pigeon animation when a link fails
+CAT_STAY_TICKS = 3             # a cat appears on a failed link and stays this many ticks
+CAT_LEAP_SECONDS = 0.32        # jump in / jump out animation length
 
 # Each saved route gets its own colour on the map, in the panel and on its pigeons.
 ROUTE_COLOURS = [
@@ -458,20 +457,25 @@ class NetworkGameUI:
         self.sim.step()
         self.since_step = 0.0
 
-        # A cat pounces on every pigeon lost to a failed link, right where it was hovering.
-        per_edge: dict[Edge, int] = {}
+        # One cat per failed link pounces on the pigeons lost there, then sits on the
+        # link for a couple of ticks before jumping back into the sea.
+        caught: dict[Edge, dict] = {}
         for edge, packet, dest, is_ack in self.sim.edge_losses:
-            i = per_edge.get(edge, 0)
-            per_edge[edge] = i + 1
-            self.pounces.append({
-                "start": self.elapsed,
-                "src": edge.other(dest),
-                "dst": dest,
-                "t": max(0.12, 0.82 - i * 0.09),  # same spot _draw_packet_pigeon used
-                "is_ack": is_ack,
-                "seed": packet.number,
-                "label": i == 0,  # one CHOMP! per link, not one per pigeon
-            })
+            rec = caught.get(edge)
+            if rec is None:
+                rec = caught[edge] = {
+                    "tick": self.sim.tick,
+                    "start": self.elapsed,
+                    "src": edge.other(dest),
+                    "dst": dest,
+                    "pigeons": [],  # (t along src->dst, is_ack, number)
+                }
+            i = len(rec["pigeons"])
+            # same spot _draw_packet_pigeon was showing it at
+            rec["pigeons"].append((max(0.12, 0.82 - i * 0.09), is_ack, packet.number))
+        # A fresh failure on a link that already has a cat replaces the old one.
+        self.pounces = [p for p in self.pounces if p["src"].edge_to(p["dst"]) not in caught]
+        self.pounces.extend(caught.values())
         if self.sim.edge_losses:
             n = len(self.sim.edge_losses)
             self.status_message = f"A cat pounced! {n} pigeon{'s' if n != 1 else ''} lost on a broken airwave."
@@ -581,14 +585,13 @@ class NetworkGameUI:
                 self.status_message = f"Trimmed route back to {node.name}."
             return
 
-        # Branch from the earliest route node next to the clicked one. This extends
-        # the route normally, and also lets you start a new route straight after
-        # sending one (e.g. click a neighbour of the source) without clearing first.
+        # Extend from the end of the route whenever the clicked person is next to it.
+        # Only if they aren't, branch off from the latest route person who is.
         branch_idx = next(
             (
                 i
-                for i, r in enumerate(self.route)
-                if r is not self.level.dest and r.edge_to(node) is not None
+                for i in range(len(self.route) - 1, -1, -1)
+                if self.route[i] is not self.level.dest and self.route[i].edge_to(node) is not None
             ),
             None,
         )
@@ -818,48 +821,50 @@ class NetworkGameUI:
         pygame.draw.rect(surface, OUTLINE, viewport, width=2, border_radius=14)
 
     def _draw_coastal_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
-        # Layered coastal sea bands on the right/left for playful depth
-        band_w = int(rect.w * 0.62)
-        pygame.draw.rect(surface, SEA_BAND, (rect.x, rect.y, band_w, rect.h))
+        """Open sea between two coasts: You's beach on the left, HQ's on the right."""
+        # Sea: smooth top-to-bottom gradient (cached per size)
+        cache = getattr(self, "_sea_cache", None)
+        if cache is None or cache[0] != rect.size:
+            sea = pygame.Surface(rect.size)
+            top, bottom = (60, 140, 192), (28, 86, 140)
+            for y in range(rect.h):
+                pygame.draw.line(sea, lerp_colour(top, bottom, y / max(1, rect.h - 1)), (0, y), (rect.w, y))
+            self._sea_cache = (rect.size, sea)
+        surface.blit(self._sea_cache[1], rect.topleft)
 
-        # Stylized wavy shore/tsunami swell lines along the left coast
-        for idx, (base_x, amp, freq, col, width) in enumerate([
-            (rect.x + 76, 18, 0.018, (26, 78, 122), 18),
-            (rect.x + 62, 16, 0.018, (64, 154, 206), 8),
-            (rect.x + 54, 14, 0.018, WAVE_FOAM, 3),
-        ]):
-            pts = []
-            phase = self.elapsed * 1.4 + idx * 0.5
-            for y in range(rect.y - 10, rect.bottom + 20, 18):
-                x = base_x + math.sin(y * freq + phase) * amp
-                pts.append((x, y))
-            if len(pts) >= 2:
-                pygame.draw.lines(surface, col, False, pts, width)
+        # Gentle swell marks drifting across the water in staggered rows
+        mark = (88, 164, 212)
+        spacing_x, spacing_y = 110, 52
+        drift = (self.elapsed * 7.0) % spacing_x
+        for row, y in enumerate(range(rect.y + 30, rect.bottom, spacing_y)):
+            offset = (spacing_x / 2 if row % 2 else 0) + drift
+            bob = math.sin(self.elapsed * 1.3 + row) * 2
+            x = rect.x - spacing_x + offset
+            while x < rect.right:
+                pygame.draw.arc(surface, mark, (x, y + bob, 16, 10), 0.3, math.pi - 0.3, 2)
+                pygame.draw.arc(surface, mark, (x + 14, y + bob, 16, 10), 0.3, math.pi - 0.3, 2)
+                x += spacing_x
 
-        # Gentle cartoon water ripples & drifting puffy clouds
-        for i in range(6):
-            rx = rect.x + int(((i * 193 + 90) % max(200, rect.w - 140)))
-            ry = rect.y + int(((i * 137 + 70) % max(150, rect.h - 100)))
-            wobble = math.sin(self.elapsed * 1.6 + i) * 6
-            pygame.draw.arc(surface, (62, 138, 192), (rx + wobble, ry, 46, 14), 0.2, math.pi - 0.2, 2)
+        # Beaches on both sides with lapping foam
+        self._draw_shore(surface, rect, left=True)
+        self._draw_shore(surface, rect, left=False)
 
-        for i in range(4):
-            cx = rect.x + int(((i * 260 + self.elapsed * (8 + i * 2)) % (rect.w + 160)) - 80)
-            cy = rect.y + 42 + (i % 3) * int(rect.h * 0.34)
-            self._draw_cartoon_cloud(surface, cx, cy, scale=0.85 if i % 2 else 1.0)
+    def _draw_shore(self, surface: pygame.Surface, rect: pygame.Rect, left: bool) -> None:
+        width = 34
+        lap = math.sin(self.elapsed * 1.8) * 4  # water creeping in and out
 
-    def _draw_cartoon_cloud(
-        self, surface: pygame.Surface, cx: int, cy: int, scale: float = 1.0
-    ) -> None:
-        cloud = pygame.Surface((110, 56), pygame.SRCALPHA)
-        puffs = [(28, 34, 16), (48, 24, 20), (70, 28, 18), (84, 36, 14)]
-        for px, py, r in puffs:
-            pygame.draw.circle(cloud, (26, 72, 114, 65), (px, py + 4), r)
-        for px, py, r in puffs:
-            pygame.draw.circle(cloud, (*CLOUD_FILL, 42), (px, py), r)
-        if scale != 1.0:
-            cloud = pygame.transform.smoothscale(cloud, (int(110 * scale), int(56 * scale)))
-        surface.blit(cloud, (cx, cy))
+        def edge_x(y: float, extra: float) -> float:
+            wobble = math.sin(y * 0.03 + (0 if left else 2.0)) * 7 + math.sin(y * 0.011) * 5
+            d = width + wobble + extra
+            return rect.x + d if left else rect.right - d
+
+        ys = list(range(rect.y - 10, rect.bottom + 20, 12))
+        outer = rect.x - 2 if left else rect.right + 2
+        for extra, colour in ((10 + lap, (126, 196, 222)), (4, (214, 182, 124)), (0, SAND_COL)):
+            pts = [(outer, ys[0])] + [(edge_x(y, extra), y) for y in ys] + [(outer, ys[-1])]
+            pygame.draw.polygon(surface, colour, pts)
+        foam = [(edge_x(y, 10 + lap), y) for y in ys]
+        pygame.draw.lines(surface, WAVE_FOAM, False, foam, 3)
 
     def _draw_edge(
         self, surface: pygame.Surface, viewport: pygame.Rect, edge: Edge, in_route: bool
@@ -965,10 +970,6 @@ class NetworkGameUI:
         pygame.draw.rect(surface, color, pill_bg, width=2, border_radius=8)
         surface.blit(text, pill)
 
-        # Sneaky cartoon cat icon on high cat-loss airwaves
-        if edge.fail_chance >= 0.15:
-            cat_surf = self.sprites.get_cat()
-            surface.blit(cat_surf, (pill_bg.right - 6, pill_bg.top - 16))
 
     def _draw_airwave_pulses(
         self,
@@ -1230,56 +1231,76 @@ class NetworkGameUI:
                 pygame.draw.circle(surface, plan_col, badge_pos, 3)
 
     def _draw_pounces(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
-        """Cat leaps out of the sea onto the pigeon, then a puff of feathers."""
-        self.pounces = [p for p in self.pounces if self.elapsed - p["start"] < POUNCE_SECONDS]
+        """Cats on failed links: leap in and catch the pigeons, sit on the link for
+        CAT_STAY_TICKS ticks, then hop back into the sea after the last one."""
+        keep = []
+        for p in self.pounces:
+            ticks_alive = self.sim.tick - p["tick"]
+            leaving = ticks_alive >= CAT_STAY_TICKS
+            if leaving and (ticks_alive > CAT_STAY_TICKS or self.since_step >= CAT_LEAP_SECONDS):
+                continue  # gone
+            keep.append(p)
+        self.pounces = keep
+
         cat = self.sprites.get_cat(54)
         for p in self.pounces:
             age = self.elapsed - p["start"]
+            ticks_alive = self.sim.tick - p["tick"]
             sx, sy = self.node_pos(p["src"], viewport)
             dx, dy = self.node_pos(p["dst"], viewport)
-            px = sx + (dx - sx) * p["t"]
-            py = sy + (dy - sy) * p["t"]
-
-            # Cat launches from below the link, perpendicular to it
             length = math.hypot(dx - sx, dy - sy) or 1.0
             nx, ny = -(dy - sy) / length, (dx - sx) / length
             if ny < 0:
-                nx, ny = -nx, -ny  # always jump up from underneath
-            launch = (px + nx * 70, py + ny * 70)
+                nx, ny = -nx, -ny  # always come from below the link
 
-            leap = min(1.0, age / 0.32)
-            if leap < 1.0:
-                # Pigeon still flapping, unaware
-                frame = int((self.elapsed * 11.0 + p["seed"]) % 3)
-                pigeon = self.sprites.get_pigeon(p["is_ack"], frame, dx >= sx)
-                surface.blit(pigeon, pigeon.get_rect(center=(int(px), int(py) - 2)))
+            t0 = p["pigeons"][0][0]
+            px, py = sx + (dx - sx) * t0, sy + (dy - sy) * t0
+            sea = (px + nx * 70, py + ny * 70)
 
-            # Arc from launch point to the pigeon, with a little overshoot hop
-            cx = launch[0] + (px - launch[0]) * leap
-            cy = launch[1] + (py - launch[1]) * leap - math.sin(leap * math.pi) * 38
-            if leap >= 1.0:
-                settle = age - 0.32
-                cy = py - 6 + math.sin(min(1.0, settle * 6) * math.pi) * -6
-            angle = (1.0 - leap) * 25 * (1 if dx >= sx else -1)
-            cat_img = pygame.transform.rotozoom(cat, angle, 1.0)
+            if ticks_alive >= CAT_STAY_TICKS:
+                # Jumping back out into the sea
+                k = min(1.0, self.since_step / CAT_LEAP_SECONDS)
+                cx = px + (sea[0] - px) * k
+                cy = py + (sea[1] - py) * k - math.sin(k * math.pi) * 30
+                scale = 1.0 - 0.6 * k
+            else:
+                leap = min(1.0, age / CAT_LEAP_SECONDS)
+                if leap < 1.0:
+                    # Pigeons still flapping where they were, unaware
+                    for t, is_ack, num in p["pigeons"]:
+                        qx, qy = sx + (dx - sx) * t, sy + (dy - sy) * t
+                        frame = int((self.elapsed * 11.0 + num) % 3)
+                        pigeon = self.sprites.get_pigeon(is_ack, frame, dx >= sx)
+                        surface.blit(pigeon, pigeon.get_rect(center=(int(qx), int(qy) - 2)))
+                cx = sea[0] + (px - sea[0]) * leap
+                cy = sea[1] + (py - sea[1]) * leap - math.sin(leap * math.pi) * 38
+                if leap >= 1.0:
+                    cy = py - 6 + math.sin(self.elapsed * 3.0) * 2  # sitting, smug bob
+                scale = 0.4 + 0.6 * leap
+
+            img = pygame.transform.rotozoom(cat, 0, scale)
             pygame.draw.ellipse(surface, (18, 48, 76), (int(cx) - 18, int(py) + 16, 36, 9))
-            surface.blit(cat_img, cat_img.get_rect(center=(int(cx), int(cy))))
+            surface.blit(img, img.get_rect(center=(int(cx), int(cy))))
 
-            if leap >= 1.0:
-                # Feather burst + "CHOMP!"
-                burst = min(1.0, (age - 0.32) / (POUNCE_SECONDS - 0.32))
-                for k in range(7):
-                    ang = k * (2 * math.pi / 7) + p["seed"]
-                    r = 10 + burst * 34
-                    fx = px + math.cos(ang) * r
-                    fy = py + math.sin(ang) * r * 0.7 + burst * 14
-                    size = max(2, int(7 * (1.0 - burst)) + 2)
-                    feather = (245, 248, 255) if not p["is_ack"] else (170, 240, 200)
-                    pygame.draw.ellipse(surface, feather, (int(fx) - size, int(fy) - size // 2, size * 2, size))
-                    pygame.draw.ellipse(surface, OUTLINE, (int(fx) - size, int(fy) - size // 2, size * 2, size), 1)
-                if burst < 0.7 and p["label"]:
-                    txt = self.font_heading.render("CHOMP!", True, OUTLINE)
-                    tag = txt.get_rect(center=(int(px), int(py) - 38))
+            # Feather puff for each pigeon caught + one CHOMP! (just after landing)
+            burst = (age - CAT_LEAP_SECONDS) / 0.8
+            if 0.0 <= burst < 1.0 and ticks_alive < CAT_STAY_TICKS:
+                for t, is_ack, num in p["pigeons"]:
+                    qx, qy = sx + (dx - sx) * t, sy + (dy - sy) * t
+                    for k in range(7):
+                        ang = k * (2 * math.pi / 7) + num
+                        r = 10 + burst * 34
+                        fx = qx + math.cos(ang) * r
+                        fy = qy + math.sin(ang) * r * 0.7 + burst * 14
+                        size = max(2, int(7 * (1.0 - burst)) + 2)
+                        feather = (170, 240, 200) if is_ack else (245, 248, 255)
+                        box = (int(fx) - size, int(fy) - size // 2, size * 2, size)
+                        pygame.draw.ellipse(surface, feather, box)
+                        pygame.draw.ellipse(surface, OUTLINE, box, 1)
+                if burst < 0.75:
+                    n = len(p["pigeons"])
+                    txt = self.font_heading.render("CHOMP!" if n == 1 else f"CHOMP x{n}!", True, OUTLINE)
+                    tag = txt.get_rect(center=(int(px), int(py) - 40))
                     pygame.draw.rect(surface, ACCENT_AMBER, tag.inflate(10, 4), border_radius=6)
                     pygame.draw.rect(surface, OUTLINE, tag.inflate(10, 4), width=2, border_radius=6)
                     surface.blit(txt, tag)

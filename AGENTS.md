@@ -74,8 +74,13 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   never-sent first, then the oldest sends (i.e. it resends).
 - **Reboot:** click a person, then the Reboot button in the panel (or hover + B). The person
   shows a REBOOTING tag until the next tick. Whether they were crashed stays hidden.
-- **Link failure:** a cat leaps up and catches each pigeon lost on the failed link ("CHOMP!" +
-  feathers). Link failures are visible; that's intended.
+- **Link failure:** no cats are shown until a link actually fails. Then a cat leaps out of the
+  sea onto that link, catches the pigeons lost there ("CHOMP!" + feathers), sits on the link for
+  `CAT_STAY_TICKS` (3) ticks, then hops back into the sea. Link failures are visible; intended.
+- **Background:** open sea (gradient + drifting swell marks) between two beaches: You's coast on
+  the left, HQ's on the right.
+- **Route drawing:** clicking a neighbour of the route's last person always extends the route;
+  it only branches off an earlier person if the last one isn't adjacent.
 - **Crashed people look like they're buffering:** same spinner bubble and pigeon count as a busy
   person (pigeons that fly into them pile onto the count), so the player can't tell crashed from
   slow. The only hint is that a crashed person's progress bar never moves. Rebooting is the gamble.
