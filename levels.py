@@ -18,8 +18,6 @@ class Level:
     crash_chance: float    # per person per tick
     par_ticks: int = 60    # finish within this for 3 stars (x1.5 for 2 stars)
     tagline: str = ""      # one-liner shown on the level card
-    # success chance of 1st, 2nd, 3rd, 4th+ reboot attempt (placeholder values)
-    reboot_chances: tuple[float, ...] = (0.75, 0.9, 1.0)
     cat_stay: tuple[int, int] = (2, 3)  # ticks a cat hunts on a line
     cat_appetite: int = 1               # pigeons a cat snatches per tick
 
@@ -31,7 +29,6 @@ class Level:
     def new_simulation(self) -> Simulation:
         return Simulation(self.graph, self.source, self.dests, self.num_packets,
                           ack_timeout=self.ack_timeout, crash_chance=self.crash_chance,
-                          reboot_chances=self.reboot_chances,
                           cat_stay=self.cat_stay, cat_appetite=self.cat_appetite)
 
 
@@ -165,7 +162,7 @@ def level_three() -> Level:
         name="Level 3: Storm Front",
         tagline="Bigger coast, hungrier cats, flakier people. Trust nobody.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=20, ack_timeout=28, crash_chance=0.01, par_ticks=70,
+        num_packets=20, ack_timeout=28, crash_chance=0.01, par_ticks=85,
     )
 
 

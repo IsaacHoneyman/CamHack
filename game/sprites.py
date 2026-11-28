@@ -9,6 +9,29 @@ import pygame
 OUTLINE = (22, 28, 42)
 WHITE = (252, 253, 255)
 
+# Messenger birds, one per level backdrop. "ack" overrides recolour ack birds green.
+BIRD_SPECIES: dict[str, dict] = {
+    "pigeon": {
+        "body": (196, 208, 224), "chest": (234, 240, 248), "wing": (154, 170, 194),
+        "bars": (76, 88, 110), "neck": ((84, 196, 172), (164, 128, 224)),
+        "tail": (112, 126, 148), "beak": (248, 168, 48), "legs": (244, 152, 48),
+        "ack": {"body": (120, 226, 156), "chest": (196, 248, 214), "wing": (56, 186, 108),
+                "neck": ((74, 214, 138), (164, 242, 196))},
+    },
+    "seagull": {
+        "body": (248, 250, 252), "chest": (255, 255, 255), "wing": (178, 190, 204),
+        "wing_tip": (36, 40, 52), "tail": (226, 232, 240), "tail_tip": (36, 40, 52),
+        "beak": (252, 208, 56), "legs": (240, 168, 132),
+        "ack": {"wing": (98, 206, 140), "body": (226, 250, 234)},
+    },
+    "puffin": {
+        "body": (46, 50, 64), "chest": (250, 250, 252), "wing": (56, 60, 76),
+        "head": (46, 50, 64), "face": (244, 246, 250), "tail": (40, 44, 56),
+        "beak": (246, 104, 52), "legs": (250, 122, 52),
+        "ack": {"wing": (52, 168, 100), "body": (40, 96, 70), "head": (40, 96, 70)},
+    },
+}
+
 
 @dataclass(frozen=True)
 class PersonStyle:
@@ -176,7 +199,7 @@ class CartoonSpriteBank:
         self.person_size = person_size
         self.pigeon_size = pigeon_size
         self._people: dict[tuple[str, str], pygame.Surface] = {}
-        self._pigeons: dict[tuple[bool, int, int], pygame.Surface] = {}
+        self._pigeons: dict[tuple, pygame.Surface] = {}
         self._cats: dict[int, pygame.Surface] = {}
 
     def get_person(self, name: str, role: str = "relay", state: str = "normal") -> pygame.Surface:
@@ -187,15 +210,19 @@ class CartoonSpriteBank:
             self._people[key] = self._render_person(style, state)
         return self._people[key]
 
-    def get_pigeon(self, is_ack: bool, wing_frame: int, facing_right: bool) -> pygame.Surface:
-        """Return cached cartoon pigeon sprite for animation frame `wing_frame` (0..2)."""
+    def get_pigeon(self, is_ack: bool, wing_frame: int, facing_right: bool,
+                   species: str = "pigeon", reboot: bool = False) -> pygame.Surface:
+        """Return a cached cartoon messenger bird for animation frame `wing_frame` (0..2).
+        `species` is one of BIRD_SPECIES (each level has its own bird); `reboot` marks a
+        reboot pigeon (amber envelope with a power symbol)."""
         frame = wing_frame % 3
         dir_key = 1 if facing_right else -1
-        key = (is_ack, frame, dir_key)
+        kind = "reboot" if reboot else ("ack" if is_ack else "data")
+        key = (species, kind, frame, dir_key)
         if key not in self._pigeons:
-            base_key = (is_ack, frame, 1)
+            base_key = (species, kind, frame, 1)
             if base_key not in self._pigeons:
-                self._pigeons[base_key] = self._render_pigeon(is_ack, frame)
+                self._pigeons[base_key] = self._render_pigeon(kind, frame, species)
             if dir_key == -1:
                 self._pigeons[key] = pygame.transform.flip(self._pigeons[base_key], True, False)
         return self._pigeons[key]
@@ -371,30 +398,35 @@ class CartoonSpriteBank:
 
         return pygame.transform.smoothscale(surf, self.person_size)
 
-    def _render_pigeon(self, is_ack: bool, wing_frame: int) -> pygame.Surface:
+    def _render_pigeon(self, kind: str, wing_frame: int, species: str = "pigeon") -> pygame.Surface:
         w, h = 96, 80
         surf = pygame.Surface((w, h), pygame.SRCALPHA)
-
-        body_col = (120, 226, 156) if is_ack else (196, 208, 224)
-        chest_col = (196, 248, 214) if is_ack else (234, 240, 248)
-        wing_col = (56, 186, 108) if is_ack else (154, 170, 194)
-        neck_col = (74, 214, 138) if is_ack else (84, 196, 172)
-        neck_col2 = (164, 242, 196) if is_ack else (164, 128, 224)
+        pal = dict(BIRD_SPECIES.get(species, BIRD_SPECIES["pigeon"]))
+        if kind == "ack":
+            pal.update(pal.get("ack", {}))
+        body_col, chest_col, wing_col = pal["body"], pal["chest"], pal["wing"]
+        head_col = pal.get("head", body_col)
 
         tail_pts = [(12, 38), (28, 42), (24, 52), (8, 50)]
-        pygame.draw.polygon(surf, (112, 126, 148), tail_pts)
+        pygame.draw.polygon(surf, pal["tail"], tail_pts)
+        if pal.get("tail_tip"):
+            pygame.draw.polygon(surf, pal["tail_tip"], [(8, 50), (12, 44), (14, 51)])
         pygame.draw.polygon(surf, OUTLINE, tail_pts, 4)
 
-        pygame.draw.line(surf, (244, 152, 48), (44, 56), (38, 63), 4)
-        pygame.draw.line(surf, (244, 152, 48), (52, 56), (48, 63), 4)
+        pygame.draw.line(surf, pal["legs"], (44, 56), (38, 63), 4)
+        pygame.draw.line(surf, pal["legs"], (52, 56), (48, 63), 4)
 
-        if is_ack:
-            env = pygame.Rect(38, 54, 24, 16)
+        env = pygame.Rect(38, 54, 24, 16)
+        if kind == "ack":
             pygame.draw.rect(surf, (96, 232, 150), env, border_radius=4)
             pygame.draw.rect(surf, OUTLINE, env, 3, border_radius=4)
             pygame.draw.lines(surf, OUTLINE, False, [(44, 62), (48, 66), (56, 58)], 3)
+        elif kind == "reboot":
+            pygame.draw.rect(surf, (252, 196, 74), env, border_radius=4)
+            pygame.draw.rect(surf, OUTLINE, env, 3, border_radius=4)
+            pygame.draw.arc(surf, OUTLINE, (44, 57, 12, 12), 2.2, 7.2, 3)  # power symbol
+            pygame.draw.line(surf, OUTLINE, (50, 56), (50, 62), 3)
         else:
-            env = pygame.Rect(38, 54, 24, 16)
             pygame.draw.rect(surf, (254, 244, 214), env, border_radius=3)
             pygame.draw.rect(surf, OUTLINE, env, 3, border_radius=3)
             pygame.draw.lines(surf, OUTLINE, False, [(39, 55), (50, 63), (61, 55)], 2)
@@ -404,37 +436,54 @@ class CartoonSpriteBank:
         pygame.draw.ellipse(surf, chest_col, (40, 32, 26, 24))
         pygame.draw.ellipse(surf, OUTLINE, (22, 30, 46, 30), 4)
 
-        pygame.draw.arc(surf, neck_col, (48, 22, 22, 24), -1.1, 1.5, 6)
-        pygame.draw.arc(surf, neck_col2, (46, 24, 20, 22), -0.9, 1.2, 4)
+        if pal.get("neck"):
+            pygame.draw.arc(surf, pal["neck"][0], (48, 22, 22, 24), -1.1, 1.5, 6)
+            pygame.draw.arc(surf, pal["neck"][1], (46, 24, 20, 22), -0.9, 1.2, 4)
 
-        pygame.draw.circle(surf, body_col, (64, 26), 13)
+        pygame.draw.circle(surf, head_col, (64, 26), 13)
+        if pal.get("face"):  # puffin's white face patch
+            pygame.draw.ellipse(surf, pal["face"], (60, 18, 16, 16))
         pygame.draw.circle(surf, OUTLINE, (64, 26), 13, 4)
 
-        beak = [(75, 23), (89, 27), (75, 31)]
-        pygame.draw.polygon(surf, (248, 168, 48), beak)
-        pygame.draw.polygon(surf, OUTLINE, beak, 3)
-        pygame.draw.circle(surf, WHITE, (74, 24), 3)
+        if species == "puffin":  # big striped triangular bill
+            beak = [(74, 17), (90, 28), (74, 35)]
+            pygame.draw.polygon(surf, (246, 104, 52), beak)
+            pygame.draw.line(surf, (252, 206, 70), (77, 19), (77, 33), 3)
+            pygame.draw.line(surf, (70, 80, 96), (74, 18), (74, 34), 3)
+            pygame.draw.polygon(surf, OUTLINE, beak, 3)
+        else:
+            beak = [(75, 23), (89, 27), (75, 31)]
+            pygame.draw.polygon(surf, pal["beak"], beak)
+            if species == "seagull":
+                pygame.draw.circle(surf, (226, 60, 60), (83, 28), 2)
+            pygame.draw.polygon(surf, OUTLINE, beak, 3)
+            pygame.draw.circle(surf, WHITE, (74, 24), 3)
 
         pygame.draw.circle(surf, WHITE, (67, 23), 5)
         pygame.draw.circle(surf, OUTLINE, (68, 23), 3)
         pygame.draw.circle(surf, WHITE, (69, 22), 1)
+        if species == "seagull":  # stern little brow
+            pygame.draw.line(surf, OUTLINE, (62, 17), (71, 19), 3)
 
         if wing_frame == 0:
             wing = [(34, 38), (22, 10), (40, 8), (52, 26), (48, 40)]
-            bar1 = ((30, 22), (44, 18))
-            bar2 = ((33, 28), (47, 24))
+            bar1, bar2 = ((30, 22), (44, 18)), ((33, 28), (47, 24))
+            tip = [(22, 10), (40, 8), (34, 16), (26, 17)]
         elif wing_frame == 1:
             wing = [(32, 38), (18, 22), (38, 22), (52, 32), (46, 44)]
-            bar1 = ((26, 28), (42, 28))
-            bar2 = ((28, 34), (44, 34))
+            bar1, bar2 = ((26, 28), (42, 28)), ((28, 34), (44, 34))
+            tip = [(18, 22), (38, 22), (34, 27), (22, 27)]
         else:
             wing = [(32, 38), (20, 52), (38, 54), (50, 44), (46, 36)]
-            bar1 = ((28, 44), (44, 44))
-            bar2 = ((30, 49), (42, 49))
+            bar1, bar2 = ((28, 44), (44, 44)), ((30, 49), (42, 49))
+            tip = [(20, 52), (38, 54), (35, 49), (24, 48)]
 
         pygame.draw.polygon(surf, wing_col, wing)
-        pygame.draw.line(surf, (76, 88, 110), bar1[0], bar1[1], 3)
-        pygame.draw.line(surf, (76, 88, 110), bar2[0], bar2[1], 3)
+        if pal.get("wing_tip"):
+            pygame.draw.polygon(surf, pal["wing_tip"], tip)
+        if pal.get("bars"):
+            pygame.draw.line(surf, pal["bars"], bar1[0], bar1[1], 3)
+            pygame.draw.line(surf, pal["bars"], bar2[0], bar2[1], 3)
         pygame.draw.polygon(surf, OUTLINE, wing, 4)
 
         return pygame.transform.smoothscale(surf, self.pigeon_size)

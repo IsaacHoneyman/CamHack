@@ -18,10 +18,9 @@ class Node:
     outbox to be sent along edges. Packets that arrive mid-batch wait for the
     next batch.
 
-    A crashed person stays down until the player reboots them. What they held
-    is kept and resumes after the reboot; anything arriving while they're down
-    is lost. A reboot is attempted on the
-    next tick and only sometimes works (see Simulation.reboot_chances).
+    A crashed person stays down until a reboot pigeon reaches them (see
+    Simulation.reboot), which always works. What they held is kept and resumes
+    after the reboot; anything else arriving while they're down is lost.
     """
 
     def __init__(self, name: str, process_rate: float = 1.0, x: float = 0.0, y: float = 0.0):
@@ -34,8 +33,7 @@ class Node:
         self.edges: list[Edge] = []  # adjacency list
 
         self.is_down = False         # crashed; hidden from the player
-        self.reboot_pending = False  # a reboot will be attempted next tick
-        self.reboot_attempts = 0     # attempts made during the current outage
+        self.reboot_pending = False  # a reboot pigeon is on its way to them
         # What a crashed person still *appears* to be working on, so the UI can show
         # them "buffering" exactly like a busy person (the player can't tell which).
         self.stuck_count = 0         # packets they held at the crash + ones that arrived since
@@ -96,17 +94,8 @@ class Node:
         self.stuck_count = len(self.current_packets)
         return []
 
-    def request_reboot(self) -> list[Packet]:
-        """Queue a reboot for next tick. Rebooting a healthy person restarts
-        them too (they go down now): they keep what they hold, but anything
-        arriving before they're back up is lost. Returns the packets lost (none)."""
-        dropped = [] if self.is_down else self.crash()
-        self.reboot_pending = True
-        return dropped
-
     def recover(self) -> None:
         self.is_down = False
-        self.reboot_attempts = 0
         self.stuck_count = 0
         self.stuck_frac = 0.0
 

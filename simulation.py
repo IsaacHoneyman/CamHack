@@ -13,13 +13,14 @@ Flow of a game:
      Any un-acked packet can be sent again at any time; duplicate copies in
      flight are fine. Acked packets can't be resent.
   3. Each `step()`:
-       a. reboots requested last tick are attempted (they only sometimes work,
-          see `reboot_chances`); healthy people may crash (they stay down
-          until the player calls `reboot(node)` and it succeeds; they keep the
-          pigeons they hold, which carry on once they're back up),
+       a. healthy people may crash. They stay down until the player sends
+          them a reboot pigeon (see `reboot`); they keep the pigeons they
+          hold, which carry on once they're back up,
        b. packets on edges arrive. A cat sitting on a link snatches up to
-          `cat_appetite` of the pigeons crossing it; pigeons reaching a person
-          who is down are lost too,
+          `cat_appetite` of the pigeons crossing it. Reboot pigeons are handled
+          first: one reaching its target always reboots them. Any other pigeon
+          (including a reboot pigeon passing through) reaching a person who is
+          down is lost,
        c. every person works on their current batch,
        d. every person pushes finished packets onto edges, up to each edge's
           per-tick capacity; the rest wait,
@@ -53,6 +54,7 @@ class Trip:
     hop: int               # index in route of the node the copy is currently at
     is_ack: bool
     ack_route: list[Node]  # route the ack will take (only used by data copies)
+    is_reboot: bool = False  # a reboot pigeon heading for a crashed person (route[-1])
 
 
 @dataclass
@@ -69,7 +71,6 @@ class Simulation:
     def __init__(self, graph: Graph, source: Node, dest: Node | Iterable[Node],
                  num_packets: int, *,
                  crash_chance: float = 0.0,
-                 reboot_chances: tuple[float, ...] = (0.75, 0.9, 1.0),
                  ack_timeout: int = 30,
                  cat_stay: tuple[int, int] = (2, 3),
                  cat_appetite: int = 1):
@@ -80,9 +81,6 @@ class Simulation:
         self.dest = self.dests[0]
         self.num_packets = num_packets
         self.crash_chance = crash_chance  # chance per person per tick of crashing
-        # Success chance of the 1st, 2nd, 3rd... reboot attempt during one outage.
-        # The last value is used for every attempt after that.
-        self.reboot_chances = reboot_chances
         # Display hint only: an unacked packet older than this counts as
         # "overdue" in `timed_out`. Nothing is resent automatically.
         self.ack_timeout = ack_timeout
@@ -98,13 +96,13 @@ class Simulation:
         self.trips: dict[Packet, Trip] = {}
         self.lost = 0     # stats/debug only; the player isn't told
         self.crashes = 0  # stats/debug only
-        self.reboot_attempts = 0  # stats/debug only
+        self.reboots_sent = 0     # reboot pigeons sent (stats/debug only)
         # What happened on the latest step, for the UI to animate:
         # (edge, packet, node it was heading to, was it an ack, its index on the edge)
         self.edge_losses: list[tuple[Edge, Packet, Node, bool, int]] = []
         self.new_cats: list[Edge] = []     # cats that turned up at the end of the step
         self.cats_left: list[Edge] = []    # cats that finished hunting this step
-        self.reboot_results: list[tuple[Node, bool]] = []  # (person, came back up?)
+        self.reboot_results: list[Node] = []  # people a reboot pigeon reached this step
         self.new_acks: list[int] = []      # packet numbers acked for the first time
         self.new_deliveries: list[int] = []  # data copies that reached the destination
         self.new_delivery_hqs: list[Node] = []  # which HQ each of those reached
@@ -154,6 +152,10 @@ class Simulation:
     def is_ack(self, packet: Packet) -> bool:
         trip = self.trips.get(packet)
         return trip is not None and trip.is_ack
+
+    def is_reboot(self, packet: Packet) -> bool:
+        trip = self.trips.get(packet)
+        return trip is not None and trip.is_reboot
 
     # ---- player actions ----
 
@@ -217,6 +219,8 @@ class Simulation:
         on_edges = {p for edge in self.graph.edges for p, _ in edge.in_transit}
         moved = 0
         for packet, trip in self.trips.items():
+            if trip.is_reboot:
+                continue  # reboot pigeons pick their own way
             if is_ack and not trip.is_ack and trip.ack_route == old and trip.route[-1] is new[0]:
                 trip.ack_route = list(new)  # its ack will come home the new way (not counted)
             if trip.is_ack != is_ack or trip.route != old or not same_start:
@@ -231,23 +235,48 @@ class Simulation:
         return moved
 
     def reboot(self, node: Node) -> bool:
-        """Request a reboot, attempted on the next tick. Each attempt during an
-        outage is more likely to work (`reboot_chances`); if it fails the person
-        stays down and must be rebooted again. Rebooting a healthy person takes
-        them down now: they keep what they hold, but arrivals until they're back
-        are lost. Returns False if a reboot is already pending."""
-        if node.reboot_pending:
+        """Send a reboot pigeon from the source to `node`. Reboot pigeons jump every
+        queue: they skip processing and leave before anything else. When it reaches
+        `node` they're rebooted, which always works: a crashed person comes back up
+        (keeping what they hold); a healthy one carries on as if nothing happened.
+        Returns False (nothing sent) for the source/destination, or if a reboot
+        pigeon is already on its way to them."""
+        if node is self.source or node in self.dests or node.reboot_pending:
             return False
-        for packet in node.request_reboot():
-            self._lose(packet)
+        route = self._reboot_route(node)
+        if route is None:
+            return False
+        packet = Packet(0)  # reboot pigeons have no packet number
+        self.trips[packet] = Trip(route, 0, False, [], is_reboot=True)
+        node.reboot_pending = True
+        self.source.outbox.appendleft(packet)
+        self.reboots_sent += 1
         return True
 
-    def reboot_chance(self, node: Node) -> float:
-        """Chance the next reboot attempt on `node` succeeds."""
-        i = min(node.reboot_attempts, len(self.reboot_chances) - 1)
-        return self.reboot_chances[i]
-
-    # ---- simulation ----
+    def _reboot_route(self, target: Node) -> list[Node] | None:
+        """Shortest way from the source to `target`, avoiding other crashed people
+        and cats if possible."""
+        for avoid_down, avoid_cats in ((True, True), (True, False), (False, False)):
+            prev: dict[Node, Node | None] = {self.source: None}
+            frontier = [self.source]
+            while frontier:
+                nxt_frontier = []
+                for u in frontier:
+                    if u is target:
+                        path = [u]
+                        while prev[path[-1]] is not None:
+                            path.append(prev[path[-1]])
+                        return path[::-1]
+                    for edge in u.edges:
+                        v = edge.other(u)
+                        if v in prev or (avoid_cats and edge.has_cat):
+                            continue
+                        if avoid_down and v.is_down and v is not target:
+                            continue
+                        prev[v] = u
+                        nxt_frontier.append(v)
+                frontier = nxt_frontier
+        return None
 
     def step(self) -> None:
         if self.won:
@@ -261,10 +290,12 @@ class Simulation:
         self.new_deliveries = []
         self.new_delivery_hqs = []
 
-        # a. reboots and crashes
+        # a. crashes
         self._update_nodes()
 
-        # b. arrivals (cats snatch some)
+        # b. arrivals (cats snatch some). Reboot pigeons go first, so a person
+        #    who comes back up also catches everything else arriving this tick.
+        landed: list[tuple[Packet, Node]] = []
         for edge in self.graph.edges:
             arrived = edge.deliver()
             eaten: set[int] = set()
@@ -275,20 +306,26 @@ class Simulation:
                 if i in eaten:
                     self.edge_losses.append((edge, packet, node, self.is_ack(packet), i))
                     self._lose(packet)
-                    continue
-                if node.is_down:
-                    node.stuck_count += 1  # looks like it's piling up in their queue
-                    self._lose(packet)
-                    continue
-                self.trips[packet].hop += 1
-                if node is self.source:
-                    self._finished_processing(node, packet)  # acks land home instantly
                 else:
-                    node.receive(packet)
+                    landed.append((packet, node))
             if edge.has_cat:
                 edge.cat_ticks -= 1
                 if not edge.has_cat:
                     self.cats_left.append(edge)
+        landed.sort(key=lambda pn: not self.is_reboot(pn[0]))  # stable: reboots first
+        for packet, node in landed:
+            if self.is_reboot(packet):
+                self._reboot_arrives(packet, node)
+                continue
+            if node.is_down:
+                node.stuck_count += 1  # looks like it's piling up in their queue
+                self._lose(packet)
+                continue
+            self.trips[packet].hop += 1
+            if node is self.source:
+                self._finished_processing(node, packet)  # acks land home instantly
+            else:
+                node.receive(packet)
 
         # c. processing
         for node in self.graph.nodes.values():
@@ -359,21 +396,33 @@ class Simulation:
         node.outbox.extend(waiting)
 
     def _lose(self, packet: Packet) -> None:
-        self.trips.pop(packet, None)
+        trip = self.trips.pop(packet, None)
+        if trip is not None and trip.is_reboot:
+            trip.route[-1].reboot_pending = False  # never got there: player can resend
+            return
         self.lost += 1
+
+    def _reboot_arrives(self, packet: Packet, node: Node) -> None:
+        """A reboot pigeon lands. At its target it reboots them (always works) and is
+        used up. Passing through a crashed person it's lost like any other pigeon;
+        at a healthy one it jumps straight to the front of their outbox."""
+        trip = self.trips[packet]
+        if node is trip.route[-1]:
+            del self.trips[packet]
+            node.reboot_pending = False
+            if node.is_down:
+                node.recover()
+            self.reboot_results.append(node)
+            return
+        if node.is_down:
+            node.stuck_count += 1
+            self._lose(packet)
+            return
+        trip.hop += 1
+        node.outbox.appendleft(packet)
 
     def _update_nodes(self) -> None:
         for node in self.graph.nodes.values():
-            if node.reboot_pending:
-                node.reboot_pending = False
-                chance = self.reboot_chance(node)
-                node.reboot_attempts += 1
-                self.reboot_attempts += 1
-                ok = random.random() < chance
-                if ok:
-                    node.recover()
-                self.reboot_results.append((node, ok))
-                continue  # a node that just rebooted doesn't also crash this tick
             if node is self.source or node in self.dests or node.is_down:
                 continue
             if self.crash_chance > 0 and random.random() < self.crash_chance:

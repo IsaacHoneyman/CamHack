@@ -62,19 +62,25 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   only a display hint for when an unacked packet counts as overdue.
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
   crashed person **keeps the pigeons they hold** (frozen, resumed after a successful reboot),
-  drops anything that arrives while down, and **stays down until the player reboots them**. `Simulation.reboot(node)` queues an attempt for the **next tick**,
-  which only sometimes works. The chance rises with each attempt during the same outage:
-  75% / 90% / 100% (placeholders, `reboot_chances` in `levels.py`). If it fails the person
-  stays down and must be rebooted again. Rebooting a healthy person takes them down immediately
-  (they keep what they hold, but lose arrivals until they're back up), so guessing wrong costs you.
-  Crashed people look identical to healthy ones in the UI (D key = debug reveal for development).
+  drops anything that arrives while down, and **stays down until a reboot pigeon fixes them**.
+- **Reboots are targeted and always work:** `Simulation.reboot(node)` sends a **reboot pigeon**
+  from the source to that person (not source/destination; one at a time per person), along the
+  shortest path avoiding crashed people and cats where possible. Reboot pigeons **jump every
+  queue**: they skip processing, leave before anything else and are handled first on arrival (so
+  a person who comes back up also catches the rest of that tick's arrivals). Cats can eat them,
+  and one passing through a crashed person is lost like any pigeon. When it reaches its target
+  the reboot **always succeeds**: a crashed person comes back up (keeping what they hold); a
+  healthy one is unaffected, so guessing wrong only wastes the pigeon. Crashed people look like
+  busy ones; the result shows the same either way (D = debug reveal).
 
 ## UI (decided)
 
-- **Fullscreen-only** application. Cartoon coastal look (Gemini's sprites/palette in `game/ui.py`):
-  open sea between two beaches, You's coast on the left, HQ's on the right.
-- **Five levels** (`LEVELS` in `levels.py`; 4 and 5 have 2 and 3 HQs), each with its own animated
-  backdrop (park, beach, storm, harbour docks, flooded town at sunset) and a par tick count: finish under par for 3
+- **Fullscreen-only** application. Cartoon look (sprites/palette in `game/ui.py`, `game/sprites.py`).
+  Each level has its own animated backdrop and messenger bird: 1 park + pigeons, 2 beach + seagulls,
+  3 rainy storm + puffins, 4 harbour docks + seagulls, 5 flooded town at sunset + pigeons (cycles
+  for extra levels). Acks have a green halo + "ACK #n" tag, data a "#n" tag, reboot pigeons an
+  amber halo + "REBOOT" tag.
+- **Five levels** (`LEVELS` in `levels.py`; 4 and 5 have 2 and 3 HQs), each with a par tick count: finish under par for 3
   stars, under 1.5x par for 2. Win screen has stars, confetti, Replay and Next Level.
 - A **how-to-play card** shows on launch (H or ? reopens it). Each level opens with a title banner.
 - **Drawing routes (waypoints):** click any person and the route finds the shortest way there
@@ -99,13 +105,13 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   feathers, screen shake) and hops back into the sea when done.
 - **Crashed people look like they're buffering:** same spinner bubble and pigeon count as a busy
   person (pigeons that fly into them pile onto the count); only their progress bar never moves.
-- **Reboot:** right-click a person (or the Reboot button in the panel when they're selected). They
-  shiver with a REBOOTING tag; next tick shows BACK ONLINE! or REBOOT FAILED. Whether they were
-  crashed before stays hidden.
+- **Reboot:** press R (or B, or the top-bar Reboot button, which turns into Cancel) to arm
+  reboot mode (crosshair pointer), then click a person to send them a reboot pigeon. R again or
+  right-click cancels. The target shows a "REBOOT COMING" tag, then REBOOTED! when it lands.
 - **Sound** is synthesized in `game/sfx.py` (no files); M or the Sound button mutes.
-- Controls: click people = draw route · drag a route line = reroute · Split = copy a route · Space send · Enter/Right step · Backspace undo · right-click reboot
-  (on a person) / cancel drawing (on water) · H help · M mute · R restart · N next level (after a
-  win) · 1-5 jump to a level · Ctrl+S skip level (counts as a win) · D debug (shows crashed people) · Esc quit.
+- Controls: click people = draw route · drag a route line = reroute · Split = copy a route · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
+  cancel drawing · H help · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a
+  level · Ctrl+S skip level (counts as a win) · D debug (shows crashed people) · Esc quit.
 
 ## Code layout
 
