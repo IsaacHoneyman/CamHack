@@ -6,34 +6,44 @@ from dataclasses import dataclass, field
 import pygame
 
 from edge import Edge
+from game.sprites import CartoonSpriteBank
 from levels import Level
 from node import Node
 from packet import Packet
 from simulation import Simulation
 
-# Color palette — coastal radar / airwave theme
-BG_COLOR = (14, 21, 33)
-PANEL_BG = (20, 30, 46)
-PANEL_BORDER = (43, 62, 90)
-VIEWPORT_BG = (17, 26, 40)
-GRID_COLOR = (28, 42, 64)
+# Cartoon coastal palette
+OUTLINE = (20, 26, 38)
+PANEL_SHADOW = (11, 16, 26)
+BG_COLOR = (22, 34, 54)
+PANEL_BG = (32, 48, 74)
+PANEL_INNER = (22, 35, 56)
+PANEL_BORDER = (58, 84, 120)
 
-TEXT_PRIMARY = (232, 240, 250)
-TEXT_MUTED = (148, 168, 194)
-TEXT_DIM = (98, 118, 144)
+SEA_BG = (34, 98, 148)
+SEA_BAND = (42, 114, 168)
+WAVE_FOAM = (228, 246, 255)
+CLOUD_FILL = (238, 247, 255)
+SAND_COL = (238, 208, 146)
+GRASS_COL = (102, 196, 114)
+GRASS_DOWN = (196, 92, 98)
 
-ACCENT_CYAN = (64, 212, 232)
-ACCENT_BLUE = (88, 156, 255)
-ACCENT_GREEN = (74, 214, 138)
-ACCENT_AMBER = (248, 190, 72)
-ACCENT_RED = (238, 92, 102)
+TEXT_PRIMARY = (244, 248, 255)
+TEXT_MUTED = (176, 198, 224)
+TEXT_DIM = (126, 150, 182)
 
-EDGE_IDLE = (72, 102, 138)
-EDGE_BUSY = (240, 142, 64)
-EDGE_HOVER = (130, 185, 245)
-EDGE_ROUTE = (64, 212, 232)
+ACCENT_CYAN = (76, 224, 242)
+ACCENT_BLUE = (96, 168, 255)
+ACCENT_GREEN = (86, 224, 146)
+ACCENT_AMBER = (252, 196, 74)
+ACCENT_RED = (242, 96, 108)
 
-NODE_RADIUS = 25
+EDGE_IDLE = (146, 194, 232)
+EDGE_BUSY = (248, 154, 68)
+EDGE_HOVER = (255, 234, 128)
+EDGE_ROUTE = (82, 238, 252)
+
+NODE_RADIUS = 28
 
 PIGEON_FLIGHT_SECONDS = 0.45   # how long the flight animation takes after a step
 AUTO_STEP_SECONDS = 0.6        # time between ticks while auto-play is on
@@ -63,6 +73,21 @@ def dist_point_to_segment(
     return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
 
 
+def draw_cartoon_panel(
+    surface: pygame.Surface,
+    rect: pygame.Rect,
+    bg: tuple[int, int, int] = PANEL_BG,
+    border: tuple[int, int, int] = OUTLINE,
+    radius: int = 12,
+    shadow_offset: int = 4,
+) -> None:
+    """Draw a rounded panel with a chunky comic outline and drop shadow."""
+    shadow_rect = rect.move(0, shadow_offset)
+    pygame.draw.rect(surface, PANEL_SHADOW, shadow_rect, border_radius=radius)
+    pygame.draw.rect(surface, bg, rect, border_radius=radius)
+    pygame.draw.rect(surface, border, rect, width=2, border_radius=radius)
+
+
 @dataclass
 class Button:
     rect: pygame.Rect
@@ -72,27 +97,31 @@ class Button:
 
     def draw(self, surface: pygame.Surface, font: pygame.font.Font, hovered: bool) -> None:
         if not self.enabled:
-            bg = (30, 42, 60)
-            border = (48, 64, 88)
+            bg = (42, 56, 80)
+            lip = (28, 38, 56)
             fg = TEXT_DIM
         elif hovered:
-            bg = tuple(min(255, c // 3 + 35) for c in self.accent)
-            border = self.accent
-            fg = TEXT_PRIMARY
+            bg = tuple(min(255, int(c * 0.88 + 42)) for c in self.accent)
+            lip = tuple(max(20, int(c * 0.55)) for c in self.accent)
+            fg = OUTLINE
         else:
-            bg = tuple(c // 4 + 18 for c in self.accent)
-            border = tuple(max(40, c - 30) for c in self.accent)
-            fg = TEXT_PRIMARY
+            bg = tuple(min(255, int(c * 0.72 + 28)) for c in self.accent)
+            lip = tuple(max(20, int(c * 0.45)) for c in self.accent)
+            fg = OUTLINE
 
-        pygame.draw.rect(surface, bg, self.rect, border_radius=8)
-        pygame.draw.rect(surface, border, self.rect, width=1, border_radius=8)
+        draw_rect = self.rect.move(0, 1) if (hovered and self.enabled) else self.rect
+        lip_rect = self.rect.move(0, 3)
+        pygame.draw.rect(surface, lip, lip_rect, border_radius=10)
+        pygame.draw.rect(surface, OUTLINE, lip_rect, width=2, border_radius=10)
+        pygame.draw.rect(surface, bg, draw_rect, border_radius=10)
+        pygame.draw.rect(surface, OUTLINE, draw_rect, width=2, border_radius=10)
         text_surf = font.render(self.label, True, fg)
-        surface.blit(text_surf, text_surf.get_rect(center=self.rect.center))
+        surface.blit(text_surf, text_surf.get_rect(center=draw_rect.center))
 
 
 @dataclass
 class NetworkGameUI:
-    """Polished coastal-airwave UI wrapped around Isaac's Level and Simulation."""
+    """Cartoon coastal-airwave UI wrapped around the turn-based Simulation."""
 
     level_factory: object
     level: Level = field(init=False)
@@ -111,15 +140,18 @@ class NetworkGameUI:
     dispatches: list[tuple[str, int]] = field(default_factory=list)
     status_message: str = ""
     _bounds: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
+    sprites: CartoonSpriteBank = field(init=False)
 
     def __post_init__(self) -> None:
         pygame.font.init()
-        self.font_big = pygame.font.SysFont("sans", 38, bold=True)
-        self.font_title = pygame.font.SysFont("sans", 21, bold=True)
-        self.font_heading = pygame.font.SysFont("sans", 15, bold=True)
-        self.font_body = pygame.font.SysFont("sans", 14)
-        self.font_small = pygame.font.SysFont("sans", 12)
-        self.font_badge = pygame.font.SysFont("sans", 11, bold=True)
+        font_family = ["comicsansms", "dejavusans", "verdana", "sans"]
+        self.font_big = pygame.font.SysFont(font_family, 36, bold=True)
+        self.font_title = pygame.font.SysFont(font_family, 20, bold=True)
+        self.font_heading = pygame.font.SysFont(font_family, 14, bold=True)
+        self.font_body = pygame.font.SysFont(font_family, 13, bold=True)
+        self.font_small = pygame.font.SysFont(font_family, 12)
+        self.font_badge = pygame.font.SysFont(font_family, 11, bold=True)
+        self.sprites = CartoonSpriteBank(person_size=(68, 88), pigeon_size=(48, 40))
         self.reset_level()
 
     def reset_level(self) -> None:
@@ -157,10 +189,10 @@ class NetworkGameUI:
         )
 
     def layout_rects(self, width: int, height: int) -> tuple[pygame.Rect, pygame.Rect, pygame.Rect]:
-        top_bar = pygame.Rect(16, 12, width - 32, 62)
-        panel_w = min(320, max(260, int(width * 0.25)))
-        viewport = pygame.Rect(16, 86, width - panel_w - 44, height - 102)
-        inspector = pygame.Rect(viewport.right + 12, 86, panel_w, height - 102)
+        top_bar = pygame.Rect(16, 12, width - 32, 64)
+        panel_w = min(324, max(260, int(width * 0.25)))
+        viewport = pygame.Rect(16, 88, width - panel_w - 44, height - 106)
+        inspector = pygame.Rect(viewport.right + 12, 88, panel_w, height - 106)
         return top_bar, viewport, inspector
 
     def buttons(self, top_bar: pygame.Rect, size: tuple[int, int]) -> dict[str, Button]:
@@ -188,13 +220,14 @@ class NetworkGameUI:
 
     def node_pos(self, node: Node, viewport: pygame.Rect) -> tuple[float, float]:
         min_x, span_x, min_y, span_y = self._bounds
-        pad_x = 58
-        pad_y = 58
+        pad_x = 78
+        pad_top = 104
+        pad_bottom = 58
         usable_w = max(1, viewport.w - pad_x * 2)
-        usable_h = max(1, viewport.h - pad_y * 2)
+        usable_h = max(1, viewport.h - pad_top - pad_bottom)
         nx = (node.x - min_x) / span_x
         ny = (node.y - min_y) / span_y
-        return (viewport.x + pad_x + nx * usable_w, viewport.y + pad_y + ny * usable_h)
+        return (viewport.x + pad_x + nx * usable_w, viewport.y + pad_top + ny * usable_h)
 
     def hit_test(
         self, pos: tuple[int, int], viewport: pygame.Rect
@@ -203,13 +236,15 @@ class NetworkGameUI:
         if not viewport.collidepoint(mx, my):
             return None, None
 
-        for node in self.level.graph.nodes.values():
+        for node in sorted(self.level.graph.nodes.values(), key=lambda n: n.y, reverse=True):
             nx, ny = self.node_pos(node, viewport)
-            if math.hypot(mx - nx, my - ny) <= NODE_RADIUS + 6:
+            on_body = abs(mx - nx) <= 28 and (ny - 74) <= my <= (ny + 16)
+            on_pad = ((mx - nx) / 36.0) ** 2 + ((my - ny) / 16.0) ** 2 <= 1.0
+            if on_body or on_pad:
                 return node, None
 
         best_edge: Edge | None = None
-        best_dist = 11.0
+        best_dist = 12.0
         for edge in self.level.graph.edges:
             ux, uy = self.node_pos(edge.node_a, viewport)
             vx, vy = self.node_pos(edge.node_b, viewport)
@@ -307,7 +342,7 @@ class NetworkGameUI:
             elif event.key == pygame.K_d:
                 self.debug = not self.debug
                 self.status_message = (
-                    "Debug view ON (showing crashed nodes)." if self.debug else "Debug view OFF."
+                    "Debug view ON (showing crashed people)." if self.debug else "Debug view OFF."
                 )
             elif event.key == pygame.K_SPACE:
                 self.send_packet()
@@ -375,11 +410,10 @@ class NetworkGameUI:
         btns: dict[str, Button],
         mouse_pos: tuple[int, int],
     ) -> None:
-        pygame.draw.rect(surface, PANEL_BG, rect, border_radius=10)
-        pygame.draw.rect(surface, PANEL_BORDER, rect, width=1, border_radius=10)
+        draw_cartoon_panel(surface, rect, bg=PANEL_BG, radius=12, shadow_offset=4)
 
         title = self.font_title.render("PIGEON AIRWAVE NETWORK", True, TEXT_PRIMARY)
-        surface.blit(title, (rect.x + 16, rect.y + 9))
+        surface.blit(title, (rect.x + 16, rect.y + 8))
         title_right = rect.x + 16 + title.get_width()
 
         # Compact live stats pills left of the action buttons
@@ -391,23 +425,22 @@ class NetworkGameUI:
         sx = btns["minus"].rect.x - 14
         pills_left = sx
         for label, val, accent in reversed(stats):
-            pill_w = 76
+            pill_w = 78
             sx -= pill_w
             if sx < title_right + 12:
                 break
             pills_left = sx
-            pill_rect = pygame.Rect(sx, rect.y + 11, pill_w, 40)
-            pygame.draw.rect(surface, (15, 23, 36), pill_rect, border_radius=7)
-            pygame.draw.rect(surface, PANEL_BORDER, pill_rect, width=1, border_radius=7)
+            pill_rect = pygame.Rect(sx, rect.y + 11, pill_w, 42)
+            pygame.draw.rect(surface, PANEL_INNER, pill_rect, border_radius=9)
+            pygame.draw.rect(surface, OUTLINE, pill_rect, width=2, border_radius=9)
             lbl_s = self.font_badge.render(label, True, TEXT_DIM)
             val_s = self.font_heading.render(val, True, accent)
             surface.blit(lbl_s, lbl_s.get_rect(centerx=pill_rect.centerx, top=pill_rect.y + 4))
-            surface.blit(val_s, val_s.get_rect(centerx=pill_rect.centerx, top=pill_rect.y + 18))
+            surface.blit(val_s, val_s.get_rect(centerx=pill_rect.centerx, top=pill_rect.y + 19))
             sx -= 8
 
-        # Status line, clipped so long messages never run under the stat pills
         old_clip = surface.get_clip()
-        surface.set_clip(pygame.Rect(rect.x + 16, rect.y + 32, pills_left - rect.x - 24, 20))
+        surface.set_clip(pygame.Rect(rect.x + 16, rect.y + 33, max(10, pills_left - rect.x - 24), 22))
         sub = self.font_small.render(self.status_message, True, ACCENT_CYAN)
         surface.blit(sub, (rect.x + 16, rect.y + 36))
         surface.set_clip(old_clip)
@@ -417,22 +450,13 @@ class NetworkGameUI:
             btn.draw(surface, self.font_body, btn.rect.collidepoint(mouse_pos))
 
     def _draw_viewport(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
-        pygame.draw.rect(surface, VIEWPORT_BG, viewport, border_radius=10)
-        pygame.draw.rect(surface, PANEL_BORDER, viewport, width=1, border_radius=10)
+        draw_cartoon_panel(surface, viewport, bg=SEA_BG, radius=14, shadow_offset=4)
 
         old_clip = surface.get_clip()
-        surface.set_clip(viewport)
+        inner = viewport.inflate(-4, -4)
+        surface.set_clip(inner)
 
-        step = 48
-        for gx in range(viewport.x + step, viewport.right, step):
-            pygame.draw.line(surface, GRID_COLOR, (gx, viewport.y), (gx, viewport.bottom), 1)
-        for gy in range(viewport.y + step, viewport.bottom, step):
-            pygame.draw.line(surface, GRID_COLOR, (viewport.x, gy), (viewport.right, gy), 1)
-
-        # Coastal tsunami wave arcs on the left side
-        for r in (120, 185, 250):
-            arc_rect = pygame.Rect(viewport.x - r, viewport.centery - r, r * 2, r * 2)
-            pygame.draw.arc(surface, (28, 52, 78), arc_rect, -0.7, 0.7, 2)
+        self._draw_coastal_backdrop(surface, inner)
 
         route_edges = self.route_edges()
         valid_next = self.valid_next_nodes()
@@ -440,14 +464,63 @@ class NetworkGameUI:
         for edge in self.level.graph.edges:
             self._draw_edge(surface, viewport, edge, edge in route_edges)
 
-        for node in self.level.graph.nodes.values():
+        ordered_nodes = sorted(self.level.graph.nodes.values(), key=lambda n: n.y)
+        for node in ordered_nodes:
             self._draw_node(surface, viewport, node, node in valid_next)
 
         for edge in self.level.graph.edges:
             for i, (packet, dest) in enumerate(edge.in_transit):
                 self._draw_packet_pigeon(surface, viewport, edge, packet, dest, i)
 
+        for node in ordered_nodes:
+            self._draw_thought_bubble(surface, viewport, node)
+
         surface.set_clip(old_clip)
+        pygame.draw.rect(surface, OUTLINE, viewport, width=2, border_radius=14)
+
+    def _draw_coastal_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
+        # Layered coastal sea bands on the right/left for playful depth
+        band_w = int(rect.w * 0.62)
+        pygame.draw.rect(surface, SEA_BAND, (rect.x, rect.y, band_w, rect.h))
+
+        # Stylized wavy shore/tsunami swell lines along the left coast
+        for idx, (base_x, amp, freq, col, width) in enumerate([
+            (rect.x + 76, 18, 0.018, (26, 78, 122), 18),
+            (rect.x + 62, 16, 0.018, (64, 154, 206), 8),
+            (rect.x + 54, 14, 0.018, WAVE_FOAM, 3),
+        ]):
+            pts = []
+            phase = self.elapsed * 1.4 + idx * 0.5
+            for y in range(rect.y - 10, rect.bottom + 20, 18):
+                x = base_x + math.sin(y * freq + phase) * amp
+                pts.append((x, y))
+            if len(pts) >= 2:
+                pygame.draw.lines(surface, col, False, pts, width)
+
+        # Gentle cartoon water ripples & drifting puffy clouds
+        for i in range(6):
+            rx = rect.x + int(((i * 193 + 90) % max(200, rect.w - 140)))
+            ry = rect.y + int(((i * 137 + 70) % max(150, rect.h - 100)))
+            wobble = math.sin(self.elapsed * 1.6 + i) * 6
+            pygame.draw.arc(surface, (62, 138, 192), (rx + wobble, ry, 46, 14), 0.2, math.pi - 0.2, 2)
+
+        for i in range(4):
+            cx = rect.x + int(((i * 260 + self.elapsed * (8 + i * 2)) % (rect.w + 160)) - 80)
+            cy = rect.y + 42 + (i % 3) * int(rect.h * 0.34)
+            self._draw_cartoon_cloud(surface, cx, cy, scale=0.85 if i % 2 else 1.0)
+
+    def _draw_cartoon_cloud(
+        self, surface: pygame.Surface, cx: int, cy: int, scale: float = 1.0
+    ) -> None:
+        cloud = pygame.Surface((110, 56), pygame.SRCALPHA)
+        puffs = [(28, 34, 16), (48, 24, 20), (70, 28, 18), (84, 36, 14)]
+        for px, py, r in puffs:
+            pygame.draw.circle(cloud, (26, 72, 114, 65), (px, py + 4), r)
+        for px, py, r in puffs:
+            pygame.draw.circle(cloud, (*CLOUD_FILL, 42), (px, py), r)
+        if scale != 1.0:
+            cloud = pygame.transform.smoothscale(cloud, (int(110 * scale), int(56 * scale)))
+        surface.blit(cloud, (cx, cy))
 
     def _draw_edge(
         self, surface: pygame.Surface, viewport: pygame.Rect, edge: Edge, in_route: bool
@@ -465,19 +538,20 @@ class NetworkGameUI:
         else:
             color = EDGE_IDLE
 
-        width = 2 + min(4, edge.capacity) + (2 if in_route else 0)
+        width = 3 + min(5, edge.capacity) + (3 if in_route else 0)
+        # Chunky dark cartoon outline beneath the airwave line
+        pygame.draw.line(surface, OUTLINE, (ux, uy), (vx, vy), width + 4)
         pygame.draw.line(surface, color, (ux, uy), (vx, vy), width)
 
-        # Direction-aware pulses along active route edges
         if in_route:
             for a, b in zip(self.route, self.route[1:]):
                 if a.edge_to(b) is edge:
                     ax, ay = self.node_pos(a, viewport)
                     bx, by = self.node_pos(b, viewport)
-                    self._draw_airwave_pulses(surface, (ax, ay), (bx, by), color, fast=True)
+                    self._draw_airwave_pulses(surface, (ax, ay), (bx, by), (255, 255, 255), fast=True)
                     break
         else:
-            self._draw_airwave_pulses(surface, (ux, uy), (vx, vy), color, fast=False)
+            self._draw_airwave_pulses(surface, (ux, uy), (vx, vy), (218, 242, 255), fast=False)
 
         mx = (ux + vx) * 0.5
         my = (uy + vy) * 0.5
@@ -485,10 +559,16 @@ class NetworkGameUI:
         text_color = TEXT_PRIMARY if (in_route or load_ratio > 0) else TEXT_MUTED
         text = self.font_badge.render(label, True, text_color)
         pill = text.get_rect(center=(int(mx), int(my)))
-        pill_bg = pill.inflate(10, 6)
-        pygame.draw.rect(surface, (16, 24, 38), pill_bg, border_radius=6)
-        pygame.draw.rect(surface, color, pill_bg, width=1, border_radius=6)
+        pill_bg = pill.inflate(12, 6)
+        pygame.draw.rect(surface, OUTLINE, pill_bg.move(0, 2), border_radius=8)
+        pygame.draw.rect(surface, (24, 38, 60), pill_bg, border_radius=8)
+        pygame.draw.rect(surface, color, pill_bg, width=2, border_radius=8)
         surface.blit(text, pill)
+
+        # Sneaky cartoon cat icon on high cat-loss airwaves
+        if edge.fail_chance >= 0.15:
+            cat_surf = self.sprites.get_cat()
+            surface.blit(cat_surf, (pill_bg.right - 6, pill_bg.top - 16))
 
     def _draw_airwave_pulses(
         self,
@@ -507,10 +587,10 @@ class NetworkGameUI:
         nx, ny = -uy, ux
 
         count = 3 if fast else 1
-        speed = 0.45 if fast else 0.18
+        speed = 0.48 if fast else 0.18
         for i in range(count):
             t = (self.elapsed * speed + i / count) % 1.0
-            if t < 0.15 or t > 0.85:
+            if t < 0.16 or t > 0.84:
                 continue
             cx = start[0] + dx * t
             cy = start[1] + dy * t
@@ -529,62 +609,164 @@ class NetworkGameUI:
         in_route = node in self.route
         is_hovered = node is self.hovered_node
         is_selected = node is self.selected_node
+        is_down_debug = self.debug and node.is_down
 
-        if self.debug and node.is_down:
+        if is_down_debug:
             ring_color = ACCENT_RED
+            role = "relay"
+            sprite_state = "down"
         elif node is self.level.source:
             ring_color = ACCENT_GREEN
+            role = "source"
+            sprite_state = "working" if node.processing else "normal"
         elif node is self.level.dest:
             ring_color = ACCENT_AMBER
-        elif in_route:
-            ring_color = ACCENT_CYAN
+            role = "destination"
+            sprite_state = "working" if node.processing else "normal"
         else:
-            ring_color = ACCENT_BLUE
+            ring_color = ACCENT_CYAN if in_route else ACCENT_BLUE
+            role = "relay"
+            sprite_state = "working" if node.processing else "normal"
 
+        # Pulsing ring for valid next hops when building a route
         if is_valid_next:
-            pulse = 4 + int(3 * math.sin(self.elapsed * 5.0))
-            pygame.draw.circle(surface, ACCENT_CYAN, pos, NODE_RADIUS + pulse, width=2)
+            pulse = 7 + int(3 * math.sin(self.elapsed * 5.5))
+            pygame.draw.circle(surface, OUTLINE, pos, NODE_RADIUS + pulse + 1, width=5)
+            pygame.draw.circle(surface, ACCENT_CYAN, pos, NODE_RADIUS + pulse, width=3)
 
         if is_selected or is_hovered:
-            pygame.draw.circle(surface, TEXT_PRIMARY, pos, NODE_RADIUS + 4, width=2)
+            pygame.draw.circle(surface, (255, 240, 140), pos, NODE_RADIUS + 5, width=3)
 
-        fill_color = (48, 22, 28) if (self.debug and node.is_down) else (24, 37, 56)
-        pygame.draw.circle(surface, fill_color, pos, NODE_RADIUS)
-        pygame.draw.circle(surface, ring_color, pos, NODE_RADIUS, width=3)
+        # Flat 2.5D oval outpost island under the standing person's feet
+        pad_rx, pad_ry = 34, 14
+        water_shadow = pygame.Rect(0, 0, pad_rx * 2 + 8, pad_ry * 2 + 6)
+        water_shadow.center = (pos[0], pos[1] + 5)
+        pygame.draw.ellipse(surface, (18, 52, 86), water_shadow)
 
-        # Person silhouette inside node
-        icon_color = ACCENT_RED if (self.debug and node.is_down) else TEXT_PRIMARY
-        pygame.draw.circle(surface, icon_color, (pos[0], pos[1] - 6), 5)
-        shoulder_rect = pygame.Rect(pos[0] - 10, pos[1] + 1, 20, 15)
-        pygame.draw.arc(surface, icon_color, shoulder_rect, 0.15, math.pi - 0.15, 3)
+        if is_valid_next:
+            pulse = 5 + int(3 * math.sin(self.elapsed * 5.5))
+            ring_rect = pygame.Rect(0, 0, (pad_rx + pulse) * 2, (pad_ry + pulse * 0.5) * 2)
+            ring_rect.center = (pos[0], pos[1] + 2)
+            pygame.draw.ellipse(surface, OUTLINE, ring_rect.inflate(2, 2), width=5)
+            pygame.draw.ellipse(surface, ACCENT_CYAN, ring_rect, width=3)
 
-        # Role tag above source / destination
+        if is_selected or is_hovered:
+            sel_rect = pygame.Rect(0, 0, (pad_rx + 6) * 2, (pad_ry + 4) * 2)
+            sel_rect.center = (pos[0], pos[1] + 2)
+            pygame.draw.ellipse(surface, (255, 240, 140), sel_rect, width=3)
+
+        sand_rect = pygame.Rect(0, 0, pad_rx * 2, pad_ry * 2)
+        sand_rect.center = (pos[0], pos[1] + 2)
+        pygame.draw.ellipse(surface, SAND_COL, sand_rect)
+        pygame.draw.ellipse(surface, OUTLINE, sand_rect, width=2)
+
+        turf_rect = pygame.Rect(0, 0, (pad_rx - 6) * 2, (pad_ry - 4) * 2)
+        turf_rect.center = (pos[0], pos[1] + 1)
+        pad_fill = GRASS_DOWN if is_down_debug else GRASS_COL
+        pygame.draw.ellipse(surface, pad_fill, turf_rect)
+        pygame.draw.ellipse(surface, ring_color, sand_rect, width=3)
+
+        # Contact shadow directly beneath the person's shoes
+        foot_shadow = pygame.Rect(0, 0, 36, 10)
+        foot_shadow.center = (pos[0], pos[1] + 1)
+        pygame.draw.ellipse(surface, (48, 114, 62) if not is_down_debug else (128, 54, 60), foot_shadow)
+
+        # Full standing cartoon person sprite (bobs gently while processing)
+        bob = int(math.sin(self.elapsed * 9.0) * 2) if node.processing else 0
+        person_sprite = self.sprites.get_person(node.name, role=role, state=sprite_state)
+        sprite_rect = person_sprite.get_rect(midbottom=(pos[0], pos[1] + 4 + bob))
+        surface.blit(person_sprite, sprite_rect)
+
+        # Role tag on top of nameplate / feet area for Source & Destination
         if node is self.level.source or node is self.level.dest:
             tag = "SRC" if node is self.level.source else "DST"
-            tag_surf = self.font_badge.render(tag, True, BG_COLOR)
-            tag_rect = tag_surf.get_rect(center=(pos[0], pos[1] - NODE_RADIUS - 11))
-            pygame.draw.rect(surface, ring_color, tag_rect.inflate(8, 4), border_radius=4)
+            tag_surf = self.font_badge.render(tag, True, OUTLINE)
+            tag_rect = tag_surf.get_rect(center=(pos[0] - 32, pos[1] - 6))
+            pill = tag_rect.inflate(8, 4)
+            pygame.draw.rect(surface, ring_color, pill, border_radius=6)
+            pygame.draw.rect(surface, OUTLINE, pill, width=2, border_radius=6)
             surface.blit(tag_surf, tag_rect)
 
-        # Processing progress arc around the node while working through a batch
-        if node.processing:
-            frac = min(1.0, node.progress / len(node.processing))
-            arc_rect = pygame.Rect(0, 0, (NODE_RADIUS + 7) * 2, (NODE_RADIUS + 7) * 2)
-            arc_rect.center = pos
-            start = math.pi / 2
-            pygame.draw.arc(surface, (40, 56, 80), arc_rect, 0, 2 * math.pi, 3)
-            if frac > 0:
-                pygame.draw.arc(surface, ACCENT_AMBER, arc_rect, start - 2 * math.pi * frac, start, 3)
-
-        # Queue count badge on top-right of node if packets are waiting
+        # Queue count badge on top-right beside the person if packets are waiting
         if node.current_packets:
-            q_txt = self.font_badge.render(str(len(node.current_packets)), True, BG_COLOR)
-            q_pos = (pos[0] + NODE_RADIUS - 3, pos[1] - NODE_RADIUS + 3)
-            pygame.draw.circle(surface, ACCENT_AMBER, q_pos, 9)
+            q_txt = self.font_badge.render(str(len(node.current_packets)), True, OUTLINE)
+            q_pos = (pos[0] + 30, pos[1] - 12)
+            pygame.draw.circle(surface, ACCENT_AMBER, q_pos, 10)
+            pygame.draw.circle(surface, OUTLINE, q_pos, 10, width=2)
             surface.blit(q_txt, q_txt.get_rect(center=q_pos))
 
+        # Comic nameplate pill below the island pad
         name_surf = self.font_body.render(node.name, True, TEXT_PRIMARY)
-        surface.blit(name_surf, name_surf.get_rect(center=(pos[0], pos[1] + NODE_RADIUS + 14)))
+        name_rect = name_surf.get_rect(center=(pos[0], pos[1] + 27))
+        pill = name_rect.inflate(12, 4)
+        pygame.draw.rect(surface, OUTLINE, pill.move(0, 2), border_radius=7)
+        pygame.draw.rect(surface, PANEL_BG, pill, border_radius=7)
+        pygame.draw.rect(surface, ring_color if in_route else OUTLINE, pill, width=2, border_radius=7)
+        surface.blit(name_surf, name_rect)
+
+    def _draw_thought_bubble(
+        self, surface: pygame.Surface, viewport: pygame.Rect, node: Node
+    ) -> None:
+        """Pop up a cartoon thought bubble when a person has packets to process."""
+        if self.debug and node.is_down:
+            return
+        if not node.processing and not node.inbox:
+            return
+
+        cx, cy = self.node_pos(node, viewport)
+        pos = (int(cx), int(cy))
+
+        if node.processing:
+            batch_len = len(node.processing)
+            rem_work = max(0.0, batch_len - node.progress)
+            ticks_left = max(1, math.ceil((rem_work - 1e-9) / node.process_rate))
+            frac = min(1.0, node.progress / batch_len)
+            label = f"{ticks_left}t left" if batch_len == 1 else f"x{batch_len} · {ticks_left}t"
+        else:
+            inbox_len = len(node.inbox)
+            ticks_est = max(1, math.ceil((inbox_len - 1e-9) / node.process_rate))
+            frac = 0.0
+            label = f"{ticks_est}t" if inbox_len == 1 else f"x{inbox_len} · {ticks_est}t"
+
+        # Flip bubble to the left if close to the right edge of the viewport
+        side = -1 if (pos[0] + 108 > viewport.right) else 1
+        head_x = pos[0] + side * 16
+        head_y = pos[1] - 66
+
+        # Trailing thought puffs
+        for px, py, r in [
+            (head_x + side * 4, head_y - 2, 4),
+            (head_x + side * 13, head_y - 10, 6),
+        ]:
+            pygame.draw.circle(surface, (248, 250, 255), (px, py), r)
+            pygame.draw.circle(surface, OUTLINE, (px, py), r, 2)
+
+        text_surf = self.font_badge.render(label, True, OUTLINE)
+        bw = max(58, text_surf.get_width() + 18)
+        bh = 34
+        bx = head_x + side * 20 if side == 1 else head_x + side * 20 - bw
+        by = head_y - 14 - bh
+        bubble = pygame.Rect(bx, by, bw, bh)
+
+        # Puffy cartoon cloud bubble
+        pygame.draw.rect(surface, PANEL_SHADOW, bubble.move(0, 3), border_radius=13)
+        pygame.draw.rect(surface, (250, 252, 255), bubble, border_radius=13)
+        pygame.draw.rect(surface, OUTLINE, bubble, width=2, border_radius=13)
+
+        surface.blit(text_surf, text_surf.get_rect(centerx=bubble.centerx, top=bubble.y + 4))
+
+        # Progress bar inside the thought bubble
+        bar_bg = pygame.Rect(bubble.x + 8, bubble.bottom - 10, bubble.w - 16, 5)
+        pygame.draw.rect(surface, (214, 224, 238), bar_bg, border_radius=3)
+        if frac > 0:
+            fill_w = max(3, int(bar_bg.w * frac))
+            pygame.draw.rect(
+                surface,
+                ACCENT_AMBER,
+                pygame.Rect(bar_bg.x, bar_bg.y, fill_w, bar_bg.h),
+                border_radius=3,
+            )
+        pygame.draw.rect(surface, OUTLINE, bar_bg, width=1, border_radius=3)
 
     def _draw_packet_pigeon(
         self,
@@ -598,47 +780,35 @@ class NetworkGameUI:
         start = edge.other(dest)
         sx, sy = self.node_pos(start, viewport)
         dx, dy = self.node_pos(dest, viewport)
-        # Pigeons sent this tick fly out after each step and hover short of the
-        # receiver until the next step lands them. Stagger so they don't stack.
         flight = min(1.0, self.since_step / PIGEON_FLIGHT_SECONDS)
         t = max(0.12, flight * 0.82 - index * 0.09)
         px = sx + (dx - sx) * t
-        py = sy + (dy - sy) * t
+        py = sy + (dy - sy) * t + math.sin(self.elapsed * 9.0 + packet.number) * 3.0
+
+        # Ground/water drop shadow below flying pigeon
+        pygame.draw.ellipse(surface, (18, 48, 76), (int(px) - 11, int(py) + 18, 22, 7))
 
         is_ack = self.sim.is_ack(packet)
-        body_color = ACCENT_GREEN if is_ack else (236, 244, 255)
-        wing_color = (140, 240, 180) if is_ack else (180, 206, 234)
-        flap = math.sin(self.elapsed * 20.0 + packet.number) * 5.0
+        wing_frame = int((self.elapsed * 11.0 + packet.number) % 3)
+        facing_right = dx >= sx
+        pigeon_sprite = self.sprites.get_pigeon(is_ack, wing_frame, facing_right)
 
-        facing = 1 if dx >= sx else -1
-        pygame.draw.ellipse(surface, body_color, (int(px) - 8, int(py) - 5, 16, 10))
-        pygame.draw.polygon(
-            surface,
-            wing_color,
-            [
-                (px - 2 * facing, py),
-                (px - 8 * facing, py - 9 + flap),
-                (px + 4 * facing, py - 2),
-            ],
-        )
-        # Beak + carried packet envelope
-        pygame.draw.polygon(
-            surface,
-            ACCENT_AMBER,
-            [(px + 7 * facing, py - 2), (px + 11 * facing, py), (px + 7 * facing, py + 1)],
-        )
-        if not is_ack:
-            pygame.draw.rect(surface, ACCENT_AMBER, (int(px) - 4, int(py) + 3, 8, 5))
+        # Gentle tilt toward flight angle
+        angle_deg = -math.degrees(math.atan2(dy - sy, abs(dx - sx) + 1e-6)) * 0.35
+        if not facing_right:
+            angle_deg = -angle_deg
+        angle_deg = max(-22.0, min(22.0, angle_deg))
+        rotated = pygame.transform.rotozoom(pigeon_sprite, angle_deg, 1.0)
+        surface.blit(rotated, rotated.get_rect(center=(int(px), int(py) - 2)))
 
     def _draw_inspector(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
-        pygame.draw.rect(surface, PANEL_BG, rect, border_radius=10)
-        pygame.draw.rect(surface, PANEL_BORDER, rect, width=1, border_radius=10)
+        draw_cartoon_panel(surface, rect, bg=PANEL_BG, radius=14, shadow_offset=4)
 
         x = rect.x + 16
         y = rect.y + 14
         w = rect.w - 32
 
-        surface.blit(self.font_badge.render(self.level.name.upper(), True, TEXT_DIM), (x, y))
+        surface.blit(self.font_badge.render(self.level.name.upper(), True, ACCENT_AMBER), (x, y))
         y += 18
 
         # Active route card
@@ -655,10 +825,10 @@ class NetworkGameUI:
         surface.blit(self.font_small.render(status_txt, True, TEXT_DIM), (x, y))
         y += 22
 
-        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 1)
+        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 2)
         y += 12
 
-        # Dispatch log: every route the player has sent pigeons down
+        # Dispatch log
         surface.blit(self.font_heading.render("DISPATCHED", True, TEXT_PRIMARY), (x, y))
         y += 20
         if not self.dispatches:
@@ -669,7 +839,7 @@ class NetworkGameUI:
                 surface, f"{count} x {route_str}", self.font_small, TEXT_MUTED, x, y, w
             )
         y += 6
-        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 1)
+        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 2)
         y += 12
 
         # Ack telemetry
@@ -698,16 +868,17 @@ class NetworkGameUI:
                 col = TEXT_PRIMARY if age <= self.sim.ack_timeout * 0.66 else EDGE_BUSY
                 bar_w = min(1.0, age / self.sim.ack_timeout)
                 surface.blit(self.font_small.render(f"#{num:<3} {age:3d}t", True, col), (x, y))
-                bar_bg = pygame.Rect(x + 86, y + 4, w - 86, 7)
-                pygame.draw.rect(surface, (15, 23, 36), bar_bg, border_radius=3)
-                fill_w = max(2, int(bar_bg.w * bar_w))
+                bar_bg = pygame.Rect(x + 86, y + 4, w - 86, 8)
+                pygame.draw.rect(surface, PANEL_INNER, bar_bg, border_radius=4)
+                pygame.draw.rect(surface, OUTLINE, bar_bg, width=1, border_radius=4)
+                fill_w = max(3, int((bar_bg.w - 2) * bar_w))
                 pygame.draw.rect(
-                    surface, col, pygame.Rect(bar_bg.x, bar_bg.y, fill_w, bar_bg.h), border_radius=3
+                    surface, col, pygame.Rect(bar_bg.x + 1, bar_bg.y + 1, fill_w, bar_bg.h - 2), border_radius=3
                 )
                 y += 18
 
         y += 8
-        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 1)
+        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 2)
         y += 12
 
         # Node / Edge inspector
@@ -751,7 +922,7 @@ class NetworkGameUI:
         # Controls footer pinned near bottom
         footer_y = rect.bottom - 104
         if footer_y > y + 8:
-            pygame.draw.line(surface, PANEL_BORDER, (x, footer_y - 8), (rect.right - 16, footer_y - 8), 1)
+            pygame.draw.line(surface, PANEL_BORDER, (x, footer_y - 8), (rect.right - 16, footer_y - 8), 2)
             controls = [
                 "Click node: extend / cut back route",
                 "Space: send  |  Up/Down/wheel: amount",
@@ -770,21 +941,21 @@ class NetworkGameUI:
     ) -> None:
         w, h = size
         shade = pygame.Surface(size, pygame.SRCALPHA)
-        shade.fill((8, 12, 20, 185))
+        shade.fill((10, 16, 26, 180))
         surface.blit(shade, (0, 0))
 
-        card = pygame.Rect(w // 2 - 210, h // 2 - 125, 420, 270)
-        pygame.draw.rect(surface, PANEL_BG, card, border_radius=14)
-        pygame.draw.rect(surface, ACCENT_CYAN, card, width=2, border_radius=14)
+        card = pygame.Rect(w // 2 - 220, h // 2 - 130, 440, 275)
+        draw_cartoon_panel(surface, card, bg=PANEL_BG, radius=16, shadow_offset=6)
+        pygame.draw.rect(surface, ACCENT_CYAN, card.inflate(-6, -6), width=2, border_radius=13)
 
         lines = [
-            (self.font_big, "Network Restored!", TEXT_PRIMARY, card.y + 42),
-            (self.font_title, f"Finished in {self.sim.tick} ticks", ACCENT_AMBER, card.y + 98),
+            (self.font_big, "Network Restored!", TEXT_PRIMARY, card.y + 44),
+            (self.font_title, f"Finished in {self.sim.tick} ticks", ACCENT_AMBER, card.y + 100),
             (
                 self.font_body,
                 f"All {self.sim.num_packets} pigeons acked  ·  {self.sim.timed_out} timed out and resent",
                 TEXT_MUTED,
-                card.y + 138,
+                card.y + 140,
             ),
         ]
         for font, text, col, cy in lines:
