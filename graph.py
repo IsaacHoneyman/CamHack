@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from edge import Edge
 from node import Node
 
@@ -11,10 +13,10 @@ class Graph:
         self.nodes: dict[str, Node] = {}
         self.edges: list[Edge] = []
 
-    def add_node(self, name: str) -> Node:
+    def add_node(self, name: str, x: float = 0.0, y: float = 0.0) -> Node:
         if name in self.nodes:
             raise ValueError(f"node {name!r} already exists")
-        node = Node(name)
+        node = Node(name, x, y)
         self.nodes[name] = node
         return node
 
@@ -31,6 +33,13 @@ class Graph:
 
     def get_edge(self, a: str, b: str) -> Edge | None:
         return self.nodes[a].edge_to(self.nodes[b])
+
+    def node_at(self, x: float, y: float, radius: float) -> Node | None:
+        """The node within `radius` pixels of (x, y), if any."""
+        for node in self.nodes.values():
+            if math.dist((x, y), node.pos) <= radius:
+                return node
+        return None
 
     def __repr__(self) -> str:
         return f"Graph({len(self.nodes)} nodes, {len(self.edges)} edges)"

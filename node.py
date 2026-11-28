@@ -11,11 +11,17 @@ if TYPE_CHECKING:
 class Node:
     """A person in the network. Holds packets and knows its own edges."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, x: float = 0.0, y: float = 0.0):
         self.name = name
+        self.x = x  # screen position
+        self.y = y
         self.current_packets: deque[Packet] = deque()
         self.edges: list[Edge] = []  # adjacency list
         self.is_down = False  # hidden from the player; they have to work it out
+
+    @property
+    def pos(self) -> tuple[float, float]:
+        return (self.x, self.y)
 
     def add_edge(self, edge: Edge) -> None:
         if edge not in self.edges:
@@ -34,10 +40,12 @@ class Node:
     def receive(self, packet: Packet) -> None:
         self.current_packets.append(packet)
 
-    def crash(self) -> None:
-        """Node goes down and loses everything it was holding."""
+    def crash(self) -> list[Packet]:
+        """Node goes down. Returns the packets it was holding, which are lost."""
         self.is_down = True
+        dropped = list(self.current_packets)
         self.current_packets.clear()
+        return dropped
 
     def recover(self) -> None:
         self.is_down = False
