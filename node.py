@@ -35,6 +35,10 @@ class Node:
         self.is_down = False         # crashed; hidden from the player
         self.reboot_pending = False  # a reboot will be attempted next tick
         self.reboot_attempts = 0     # attempts made during the current outage
+        # What a crashed person still *appears* to be working on, so the UI can show
+        # them "buffering" exactly like a busy person (the player can't tell which).
+        self.stuck_count = 0         # packets they held at the crash + ones that arrived since
+        self.stuck_frac = 0.0        # batch progress frozen at the moment of the crash
 
         self.inbox: deque[Packet] = deque()
         self.processing: list[Packet] = []
@@ -85,6 +89,8 @@ class Node:
         """Go down. Returns every packet that was being held (all lost)."""
         self.is_down = True
         dropped = self.current_packets
+        self.stuck_frac = self.progress / len(self.processing) if self.processing else 0.0
+        self.stuck_count = len(dropped)
         self.inbox.clear()
         self.processing = []
         self.outbox.clear()
@@ -102,6 +108,8 @@ class Node:
     def recover(self) -> None:
         self.is_down = False
         self.reboot_attempts = 0
+        self.stuck_count = 0
+        self.stuck_frac = 0.0
 
     def __repr__(self) -> str:
         return f"Node({self.name})"

@@ -177,7 +177,7 @@ class CartoonSpriteBank:
         self.pigeon_size = pigeon_size
         self._people: dict[tuple[str, str], pygame.Surface] = {}
         self._pigeons: dict[tuple[bool, int, int], pygame.Surface] = {}
-        self._cat: pygame.Surface | None = None
+        self._cats: dict[int, pygame.Surface] = {}
 
     def get_person(self, name: str, role: str = "relay", state: str = "normal") -> pygame.Surface:
         """Return cached standing cartoon person sprite (`state` in {'normal', 'working', 'down'})."""
@@ -200,10 +200,10 @@ class CartoonSpriteBank:
                 self._pigeons[key] = pygame.transform.flip(self._pigeons[base_key], True, False)
         return self._pigeons[key]
 
-    def get_cat(self) -> pygame.Surface:
-        if self._cat is None:
-            self._cat = self._render_cat()
-        return self._cat
+    def get_cat(self, size: int = 30) -> pygame.Surface:
+        if size not in self._cats:
+            self._cats[size] = self._render_cat(size)
+        return self._cats[size]
 
     def _render_person(self, style: PersonStyle, state: str) -> pygame.Surface:
         # 2x supersampled canvas for a full standing cartoon character
@@ -439,7 +439,7 @@ class CartoonSpriteBank:
 
         return pygame.transform.smoothscale(surf, self.pigeon_size)
 
-    def _render_cat(self) -> pygame.Surface:
+    def _render_cat(self, size: int = 30) -> pygame.Surface:
         s = 72
         surf = pygame.Surface((s, s), pygame.SRCALPHA)
         cx, cy = s // 2, s // 2 + 4
@@ -470,4 +470,4 @@ class CartoonSpriteBank:
             pygame.draw.line(surf, OUTLINE, (cx + 10 * side, cy + 5), (cx + 25 * side, cy + 3), 2)
             pygame.draw.line(surf, OUTLINE, (cx + 10 * side, cy + 8), (cx + 25 * side, cy + 10), 2)
 
-        return pygame.transform.smoothscale(surf, (30, 30))
+        return pygame.transform.smoothscale(surf, (size, size))

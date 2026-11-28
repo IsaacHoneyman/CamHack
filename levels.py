@@ -45,22 +45,22 @@ def level_one() -> Level:
 
     # (a, b, packets per tick, chance per tick the link is down for that tick)
     links = [
-        ("You", "Ana", 2, 0.05),
-        ("You", "Ben", 3, 0.02),
-        ("You", "Cleo", 2, 0.05),
-        ("Ana", "Ben", 1, 0.10),
-        ("Ben", "Cleo", 1, 0.10),
-        ("Ana", "Dev", 2, 0.15),
-        ("Ben", "Eli", 2, 0.05),
-        ("Cleo", "Fay", 3, 0.05),
-        ("Dev", "Eli", 1, 0.10),
-        ("Eli", "Fay", 1, 0.10),
-        ("Dev", "Gus", 3, 0.05),
-        ("Eli", "Gus", 1, 0.25),
-        ("Eli", "Hana", 2, 0.05),
-        ("Fay", "Hana", 2, 0.10),
-        ("Gus", "HQ", 3, 0.02),
-        ("Hana", "HQ", 2, 0.05),
+        ("You", "Ana", 2, 0.08),
+        ("You", "Ben", 3, 0.05),
+        ("You", "Cleo", 2, 0.08),
+        ("Ana", "Ben", 1, 0.15),
+        ("Ben", "Cleo", 1, 0.15),
+        ("Ana", "Dev", 2, 0.20),
+        ("Ben", "Eli", 2, 0.08),
+        ("Cleo", "Fay", 3, 0.08),
+        ("Dev", "Eli", 1, 0.15),
+        ("Eli", "Fay", 1, 0.15),
+        ("Dev", "Gus", 3, 0.08),
+        ("Eli", "Gus", 1, 0.30),
+        ("Eli", "Hana", 2, 0.08),
+        ("Fay", "Hana", 2, 0.15),
+        ("Gus", "HQ", 3, 0.05),
+        ("Hana", "HQ", 2, 0.08),
     ]
     for a, b, cap, fail in links:
         g.connect(a, b, cap, fail)
@@ -72,5 +72,5 @@ def level_one() -> Level:
         dest=g.nodes["HQ"],
         num_packets=20,
         ack_timeout=30,
-        crash_chance=0.01,
+        crash_chance=0.03,
     )

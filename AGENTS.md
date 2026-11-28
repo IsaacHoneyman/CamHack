@@ -66,9 +66,22 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - Routes: click people from source to destination; reaching the destination **saves** the route
   (own colour on the map, the panel and its pigeons) and starts a fresh one. Each saved route
   has its own pigeon count (+/- or mouse wheel in the panel, x to delete).
-  **Send All** (Space) sends every route its count; earlier routes get first pick of unsent pigeons.
+- **Ack paths:** the A button on a route row starts drawing that route's ack path (HQ back to
+  You, shown dashed). A filled A = custom ack path; press it again to go back to "reversed".
+- **Pigeon chips** in the panel show every packet (new / sent / delivered / acked, red ring =
+  overdue). Click chips to pick them; Space then sends the picked ones ("Send Picked").
+  With nothing picked, **Send All** (Space) sends every route its count of unacked pigeons,
+  never-sent first, then the oldest sends (i.e. it resends).
+- **Reboot:** click a person, then the Reboot button in the panel (or hover + B). The person
+  shows a REBOOTING tag until the next tick. Whether they were crashed stays hidden.
+- **Link failure:** a cat leaps up and catches each pigeon lost on the failed link ("CHOMP!" +
+  feathers). Link failures are visible; that's intended.
+- **Crashed people look like they're buffering:** same spinner bubble and pigeon count as a busy
+  person (pigeons that fly into them pile onto the count), so the player can't tell crashed from
+  slow. The only hint is that a crashed person's progress bar never moves. Rebooting is the gamble.
 - Controls: Enter/Right = step, P = auto-play, Backspace = undo last node,
-  right-click = stop drawing, R = restart, D = debug, Esc = quit.
+  right-click = cancel drawing, R = restart, D = debug (shows crashed people + failed links),
+  Esc = quit.
 
 ## Code layout
 

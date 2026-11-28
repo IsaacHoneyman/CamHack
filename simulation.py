@@ -32,6 +32,7 @@ import random
 from dataclasses import dataclass
 from typing import Iterable
 
+from edge import Edge
 from graph import Graph
 from node import Node
 from packet import Packet
@@ -83,6 +84,9 @@ class Simulation:
         self.lost = 0     # stats/debug only; the player isn't told
         self.crashes = 0  # stats/debug only
         self.reboot_attempts = 0  # stats/debug only
+        # Copies lost to a failed link on the latest step, for the UI's cat animation:
+        # (edge, packet, node it was heading to, was it an ack)
+        self.edge_losses: list[tuple[Edge, Packet, Node, bool]] = []
 
     # ---- queries ----
 
@@ -186,6 +190,7 @@ class Simulation:
         if self.won:
             return
         self.tick += 1
+        self.edge_losses = []
 
         # a. edge failures for this tick
         for edge in self.graph.edges:
@@ -197,7 +202,12 @@ class Simulation:
         # c. arrivals
         for edge in self.graph.edges:
             for packet, node in edge.deliver():
-                if edge.failed or node.is_down:
+                if edge.failed:
+                    self.edge_losses.append((edge, packet, node, self.is_ack(packet)))
+                    self._lose(packet)
+                    continue
+                if node.is_down:
+                    node.stuck_count += 1  # looks like it's piling up in their queue
                     self._lose(packet)
                     continue
                 self.trips[packet].hop += 1
