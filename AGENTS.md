@@ -66,9 +66,9 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
   crashed person **keeps the pigeons they hold** (frozen, resumed after a successful reboot),
   drops anything that arrives while down, and **stays down until a reboot pigeon fixes them**.
-- **Halting:** `Simulation.halt(node)` holds a person for the **next step only**: they still
-  receive and process pigeons but send nothing (their outbox waits a tick), then carry on. Calling
-  it again before the step cancels; halts clear after every step. Any person can be halted,
+- **Halting:** `Simulation.halt(node)` holds a person for **one more step**: they still receive
+  and process pigeons but send nothing (their outbox waits), then carry on. Halts **stack**:
+  halting someone already halted adds another step (no cancelling). Any person can be halted,
   You included. Use: a cat's paw dots show how many steps it will hunt; pigeons already flying
   into it can't be saved, but halting the sender keeps the next batch out of its last tick
   instead of taking a long detour.
@@ -134,7 +134,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   reboot mode (crosshair pointer), then click a person to send them a reboot pigeon. R again or
   right-click cancels. The target shows a "REBOOT COMING" tag, then REBOOTED! when it lands.
 - **Halt:** press H (or the top-bar Halt button, which turns into Cancel), then click a person:
-  a red HALT sign shows over them until the step happens. H again or right-click cancels.
+  a red HALT sign shows over them (with "x2", "x3"... when halts are stacked) until it runs out.
+  Halt them again to add a step. H again or right-click leaves halt mode.
 - **Sound** is synthesized in `game/sfx.py` (no files); M or the Sound button mutes.
 - Controls: click people = draw route · drag a route line = reroute · Split = copy a route · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
   cancel drawing · H then click a person = halt them for a step · ? help · M mute · Restart button (R replays on the win screen) · N next level (after a win) · 1-5 jump to a

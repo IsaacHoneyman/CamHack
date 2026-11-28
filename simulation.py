@@ -23,8 +23,8 @@ Flow of a game:
           down is lost,
        c. every person works on their current batch,
        d. every person pushes finished packets onto edges, up to each edge's
-          per-tick capacity; the rest wait. A person the player halted for this
-          step (see `halt`) sends nothing; their pigeons wait for the next step,
+          per-tick capacity; the rest wait. A person the player has halted (see
+          `halt`) sends nothing this step; their pigeons wait,
        e. cats turn up on some cat-free links (each link's `fail_chance`) and
           stay for `cat_stay` ticks. They appear at the END of the tick, so the
           player sees them before they start hunting. A cat never lands where
@@ -98,7 +98,7 @@ class Simulation:
         self.lost = 0     # stats/debug only; the player isn't told
         self.crashes = 0  # stats/debug only
         self.reboots_sent = 0     # reboot pigeons sent (stats/debug only)
-        self.halted: set[Node] = set()  # people holding their pigeons on the next step
+        self.halted: dict[Node, int] = {}  # person -> steps they'll keep holding their pigeons
         # What happened on the latest step, for the UI to animate:
         # (edge, packet, node it was heading to, was it an ack, its index on the edge)
         self.edge_losses: list[tuple[Edge, Packet, Node, bool, int]] = []
@@ -250,16 +250,14 @@ class Simulation:
                 moved += 1
         return moved
 
-    def halt(self, node: Node) -> bool:
-        """Halt `node` for the next step: they still receive and process pigeons, but send
-        nothing (their outbox waits a tick). Useful to let a cat's last hunting tick pass
-        instead of rerouting. Calling it again before the step cancels. Returns True if
-        `node` is now halted."""
-        if node in self.halted:
-            self.halted.discard(node)
-            return False
-        self.halted.add(node)
-        return True
+    def halt(self, node: Node) -> int:
+        """Halt `node` for one more step: while halted they still receive and process
+        pigeons, but send nothing (their outbox waits). Halts stack: halting someone
+        already halted keeps them halted a step longer. Useful to let a cat's last
+        hunting ticks pass instead of rerouting. Returns how many steps they're now
+        halted for."""
+        self.halted[node] = self.halted.get(node, 0) + 1
+        return self.halted[node]
 
     def reboot(self, node: Node) -> bool:
         """Send a reboot pigeon from the source to `node`. Reboot pigeons jump every
@@ -365,7 +363,8 @@ class Simulation:
         for node in self.graph.nodes.values():
             if not node.is_down and node not in self.halted:
                 self._send_outbox(node)
-        self.halted.clear()  # a halt lasts one step
+        # each halt lasts one step; stacked halts count down
+        self.halted = {node: n - 1 for node, n in self.halted.items() if n > 1}
 
         # e. new cats turn up (visible now, hunting from next tick). A cat never
         #    lands where it would leave no cat-free way between source and any dest,

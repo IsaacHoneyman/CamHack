@@ -823,15 +823,15 @@ class NetworkGameUI:
             if self.halt_mode else "Halt cancelled.")
 
     def halt(self, node: Node) -> None:
-        """Halt (or un-halt) `node` for the next step (halt mode's click)."""
+        """Halt `node` for one more step (halt mode's click); halts stack."""
         self.halt_mode = False
-        if self.sim.halt(node):
-            self.sfx.play("click")
-            self._popup("HALT!", ACCENT_RED, ("node", node))
-            self.status_message = (f"{node.name} will hold their pigeons on the next step, then carry on. "
-                                   "(H + click them again to cancel.)")
-        else:
-            self.status_message = f"{node.name} is no longer halted."
+        steps = self.sim.halt(node)
+        self.sfx.play("click")
+        self._popup("HALT!" if steps == 1 else f"HALT x{steps}", ACCENT_RED, ("node", node))
+        self.status_message = (
+            f"{node.name} will hold their pigeons for the next step, then carry on. (Halt them again to add a step.)"
+            if steps == 1 else
+            f"{node.name} will hold their pigeons for the next {steps} steps, then carry on.")
 
     def toggle_reboot_mode(self) -> None:
         """R / B / the Reboot button: arm (or disarm) reboot mode; the next person
@@ -2334,7 +2334,7 @@ class NetworkGameUI:
             if node is None:
                 tip = "Click someone to halt them for a step"
             elif node in self.sim.halted:
-                tip = f"Un-halt {node.name}"
+                tip = f"Halt {node.name} for another step ({self.sim.halted[node]} so far)"
             else:
                 tip = f"Halt {node.name}: they hold their pigeons next step"
         elif self.reboot_mode:
@@ -2497,6 +2497,13 @@ class NetworkGameUI:
             pygame.draw.polygon(surface, OUTLINE, octo, 2)
             st = self.font_badge.render("HALT", True, (255, 255, 255))
             surface.blit(st, st.get_rect(center=(sx, sy)))
+            steps = self.sim.halted[node]
+            if steps > 1:  # stacked halts: how many steps they'll hold for
+                n_txt = self.font_badge.render(f"x{steps}", True, OUTLINE)
+                n_pos = (int(sx + 13), int(sy + 11))
+                pygame.draw.circle(surface, (255, 255, 255), n_pos, 8)
+                pygame.draw.circle(surface, OUTLINE, n_pos, 8, 2)
+                surface.blit(n_txt, n_txt.get_rect(center=n_pos))
 
         if node.reboot_pending:
             rb_surf = self.font_badge.render("⟳ REBOOT COMING", True, OUTLINE)
