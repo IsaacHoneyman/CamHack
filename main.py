@@ -5,8 +5,6 @@ import pygame
 from game.ui import NetworkGameUI
 from levels import level_one
 
-WINDOW_WIDTH = 1280
-WINDOW_HEIGHT = 720
 FPS = 60
 
 
@@ -14,7 +12,7 @@ def run_game(max_frames: int | None = None) -> None:
     """Initialize Pygame and run the Pigeon Airwave Network loop."""
     pygame.init()
     pygame.display.set_caption("Pigeon Airwave Network")
-    screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.RESIZABLE)
+    screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)  # fullscreen at native resolution
     clock = pygame.time.Clock()
 
     ui = NetworkGameUI(level_one)

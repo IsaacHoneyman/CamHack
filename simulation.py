@@ -1,7 +1,22 @@
-"""Game rules: moving packets, losses, crashes, acks and scoring.
+"""Turn-based game rules. Call `step()` to advance the world by one tick.
 
-Packets only know their number, so everything else about a packet's
-journey (its route, whether it's an ack, when it was sent) lives here.
+Flow of a game:
+  1. The source person starts holding `num_packets` unsent packets.
+  2. The player calls `send(route, count)` as many times as they like, each
+     sending `count` of the unsent packets down that route.
+  3. Each `step()`:
+       a. packets on edges arrive (or are lost to the edge's fail chance, or
+          because the person they reach is down),
+       b. every person works on their current batch,
+       c. every person pushes finished packets onto edges, up to each edge's
+          per-tick capacity; the rest wait,
+       d. packets whose ack hasn't come back within `ack_timeout` ticks go
+          back into the source's unsent pile so they can be resent.
+  4. When a data packet reaches the destination, an ack is sent back along
+     the reverse route, using exactly the same rules.
+  5. The player wins when every packet has been acked.
+
+Packets only know their number; their route etc. lives here in `trips`.
 """
 from __future__ import annotations
 
@@ -16,37 +31,32 @@ from packet import Packet
 @dataclass
 class Trip:
     route: list[Node]
-    hop: int          # index in route of the node the packet is at / last left
+    hop: int        # index in route of the node the packet is currently at
     is_ack: bool
-    sent_at: float
 
 
 class Simulation:
-    def __init__(self, graph: Graph, source: Node, dest: Node, *,
-                 packet_speed: float = 150.0,
-                 crash_rate: float = 0.01,
-                 reboot_time: tuple[float, float] = (6.0, 15.0),
-                 latency_threshold: float = 12.0,
-                 ack_timeout: float = 30.0):
+    def __init__(self, graph: Graph, source: Node, dest: Node, num_packets: int, *,
+                 ack_timeout: int = 30,
+                 crash_chance: float = 0.0,
+                 reboot_ticks: tuple[int, int] = (3, 8)):
         self.graph = graph
         self.source = source
         self.dest = dest
-        self.packet_speed = packet_speed        # pixels per second
-        self.crash_rate = crash_rate            # chance per node per second
-        self.reboot_time = reboot_time          # seconds a crashed node stays down
-        self.latency_threshold = latency_threshold
-        self.ack_timeout = ack_timeout          # give up waiting after this long
+        self.num_packets = num_packets
+        self.ack_timeout = ack_timeout      # ticks before an un-acked packet is resendable
+        self.crash_chance = crash_chance    # chance per person per tick of going down
+        self.reboot_ticks = reboot_ticks    # how long a crashed person stays down
 
-        self.time = 0.0
+        self.tick = 0
+        self.unsent: list[int] = list(range(1, num_packets + 1))
+        self.awaiting_ack: dict[int, int] = {}   # packet number -> tick it was sent
+        self.delivered: set[int] = set()         # numbers that reached the destination
+        self.acked: set[int] = set()
         self.trips: dict[Packet, Trip] = {}
-        self.reboot_timers: dict[Node, float] = {}
-        self.awaiting_ack: dict[int, float] = {}  # packet number -> time sent
-        self.next_number = 1
-        self.sent = 0
-        self.acked = 0
+        self.reboot_timers: dict[Node, int] = {}
+        self.lost = 0        # for debugging/stats only; the player isn't told
         self.timed_out = 0
-        self.score = 0
-        self.last_ack: tuple[int, float, int] | None = None  # (number, latency, points)
 
     # ---- player actions ----
 
@@ -55,90 +65,108 @@ class Simulation:
             return False
         return all(a.edge_to(b) is not None for a, b in zip(route, route[1:]))
 
-    def send(self, route: list[Node]) -> Packet | None:
-        if not self.valid_route(route):
-            return None
-        packet = Packet(self.next_number)
-        self.next_number += 1
-        self.trips[packet] = Trip(list(route), 0, False, self.time)
-        self.awaiting_ack[packet.number] = self.time
-        self.source.receive(packet)
-        self.sent += 1
-        return packet
+    def send(self, route: list[Node], count: int) -> int:
+        """Send up to `count` unsent packets down `route`. Returns how many went."""
+        if not self.valid_route(route) or self.source.is_down:
+            return 0
+        sent = 0
+        while sent < count and self.unsent:
+            number = self.unsent.pop(0)
+            packet = Packet(number)
+            self.trips[packet] = Trip(list(route), 0, False)
+            self.awaiting_ack[number] = self.tick
+            self.source.receive(packet)
+            sent += 1
+        return sent
 
-    # ---- simulation step ----
+    @property
+    def won(self) -> bool:
+        return len(self.acked) == self.num_packets
 
-    def tick(self, dt: float) -> None:
-        self.time += dt
-        self._update_crashes(dt)
+    # ---- simulation ----
 
+    def step(self) -> None:
+        if self.won:
+            return
+        self.tick += 1
+        self._update_crashes()
+
+        # a. arrivals
         for edge in self.graph.edges:
-            for packet in edge.advance(dt, self.packet_speed):
-                arrived_at = edge.remove_packet(packet)
-                if edge.roll_failure() or arrived_at.is_down:
+            for packet, node in edge.deliver():
+                if edge.roll_failure() or node.is_down:
                     self._lose(packet)
                     continue
                 self.trips[packet].hop += 1
-                arrived_at.receive(packet)
+                node.receive(packet)
 
+        # b. processing
         for node in self.graph.nodes.values():
-            self._forward(node)
-
-        expired = [n for n, t in self.awaiting_ack.items() if self.time - t > self.ack_timeout]
-        for number in expired:
-            del self.awaiting_ack[number]
-            self.timed_out += 1
-
-    def _forward(self, node: Node) -> None:
-        """Push packets out of a node's queue onto their next edge, in order."""
-        while node.current_packets:
-            packet = node.current_packets[0]
-            trip = self.trips[packet]
-            if trip.hop == len(trip.route) - 1:
-                node.current_packets.popleft()
-                self._arrive(packet)
+            if node.is_down:
                 continue
-            edge = node.edge_to(trip.route[trip.hop + 1])
-            if not edge.add_packet(packet, node):
-                break  # next link is full: this packet (and those behind it) wait
-            node.current_packets.popleft()
+            for packet in node.process():
+                self._finished_processing(node, packet)
 
-    def _arrive(self, packet: Packet) -> None:
-        trip = self.trips.pop(packet)
-        if not trip.is_ack:
-            # Final node got the data; send an ack back the way it came.
-            ack = Packet(packet.number)
-            self.trips[ack] = Trip(trip.route[::-1], 0, True, trip.sent_at)
-            trip.route[-1].receive(ack)
+        # c. sending
+        for node in self.graph.nodes.values():
+            if not node.is_down:
+                self._send_outbox(node)
+
+        # d. timeouts
+        for number, sent_at in list(self.awaiting_ack.items()):
+            if self.tick - sent_at >= self.ack_timeout:
+                del self.awaiting_ack[number]
+                self.unsent.append(number)
+                self.timed_out += 1
+
+    def _finished_processing(self, node: Node, packet: Packet) -> None:
+        trip = self.trips[packet]
+        if trip.hop < len(trip.route) - 1:
+            node.outbox.append(packet)
             return
 
-        latency = self.time - trip.sent_at
-        self.awaiting_ack.pop(packet.number, None)
-        self.acked += 1
-        if latency <= self.latency_threshold:
-            points = 100
-        else:
-            points = max(10, int(100 - (latency - self.latency_threshold) * 10))
-        self.score += points
-        self.last_ack = (packet.number, latency, points)
+        # Reached the end of its route.
+        del self.trips[packet]
+        if not trip.is_ack:
+            self.delivered.add(packet.number)
+            ack = Packet(packet.number)
+            self.trips[ack] = Trip(trip.route[::-1], 0, True)
+            node.outbox.append(ack)
+        elif packet.number not in self.acked:
+            self.acked.add(packet.number)
+            self.awaiting_ack.pop(packet.number, None)
+            if packet.number in self.unsent:  # ack came back after timing out
+                self.unsent.remove(packet.number)
+
+    def _send_outbox(self, node: Node) -> None:
+        waiting = []
+        for packet in node.outbox:
+            trip = self.trips[packet]
+            edge = node.edge_to(trip.route[trip.hop + 1])
+            if not edge.send(packet, node):
+                waiting.append(packet)
+        node.outbox.clear()
+        node.outbox.extend(waiting)
 
     def _lose(self, packet: Packet) -> None:
-        # The player is never told; they only notice the missing ack.
         self.trips.pop(packet, None)
+        self.lost += 1
 
-    def _update_crashes(self, dt: float) -> None:
+    def _update_crashes(self) -> None:
+        if self.crash_chance <= 0:
+            return
         for node in self.graph.nodes.values():
             if node is self.source or node is self.dest:
                 continue
             if node.is_down:
-                self.reboot_timers[node] -= dt
+                self.reboot_timers[node] -= 1
                 if self.reboot_timers[node] <= 0:
                     node.recover()
                     del self.reboot_timers[node]
-            elif random.random() < self.crash_rate * dt:
+            elif random.random() < self.crash_chance:
                 for packet in node.crash():
                     self._lose(packet)
-                self.reboot_timers[node] = random.uniform(*self.reboot_time)
+                self.reboot_timers[node] = random.randint(*self.reboot_ticks)
 
     def is_ack(self, packet: Packet) -> bool:
         trip = self.trips.get(packet)

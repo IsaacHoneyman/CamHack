@@ -35,6 +35,9 @@ EDGE_ROUTE = (64, 212, 232)
 
 NODE_RADIUS = 25
 
+PIGEON_FLIGHT_SECONDS = 0.45   # how long the flight animation takes after a step
+AUTO_STEP_SECONDS = 0.6        # time between ticks while auto-play is on
+
 
 def lerp_colour(
     a: tuple[int, int, int], b: tuple[int, int, int], t: float
@@ -102,6 +105,10 @@ class NetworkGameUI:
     debug: bool = False
     over: bool = False
     elapsed: float = 0.0
+    send_count: int = 5
+    auto_play: bool = False
+    since_step: float = 0.0
+    dispatches: list[tuple[str, int]] = field(default_factory=list)
     status_message: str = ""
     _bounds: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
 
@@ -117,22 +124,19 @@ class NetworkGameUI:
 
     def reset_level(self) -> None:
         self.level = self.level_factory()
-        self.sim = Simulation(
-            self.level.graph,
-            self.level.source,
-            self.level.dest,
-            crash_rate=self.level.crash_rate,
-            latency_threshold=self.level.latency_threshold,
-        )
+        self.sim = self.level.new_simulation()
         self.route = [self.level.source]
         self.hovered_node = None
         self.hovered_edge = None
         self.selected_node = self.level.source
         self.selected_edge = None
         self.over = False
+        self.auto_play = False
+        self.since_step = PIGEON_FLIGHT_SECONDS
+        self.dispatches = []
         self.status_message = (
-            f"Build a route from {self.level.source.name} to {self.level.dest.name}, "
-            "then press Space to launch a pigeon."
+            f"Get all {self.level.num_packets} pigeons from {self.level.source.name} to "
+            f"{self.level.dest.name} and back. Build routes, send, then Step."
         )
         self._compute_bounds()
 
@@ -152,10 +156,6 @@ class NetworkGameUI:
             max(1.0, max_y - min_y),
         )
 
-    @property
-    def time_left(self) -> float:
-        return max(0.0, self.level.duration - self.sim.time)
-
     def layout_rects(self, width: int, height: int) -> tuple[pygame.Rect, pygame.Rect, pygame.Rect]:
         top_bar = pygame.Rect(16, 12, width - 32, 62)
         panel_w = min(320, max(260, int(width * 0.25)))
@@ -164,14 +164,17 @@ class NetworkGameUI:
         return top_bar, viewport, inspector
 
     def buttons(self, top_bar: pygame.Rect, size: tuple[int, int]) -> dict[str, Button]:
-        route_ok = self.sim.valid_route(self.route) and not self.over
-        send_rect = pygame.Rect(top_bar.right - 336, top_bar.y + 14, 122, 34)
-        clear_rect = pygame.Rect(top_bar.right - 204, top_bar.y + 14, 102, 34)
-        restart_rect = pygame.Rect(top_bar.right - 92, top_bar.y + 14, 78, 34)
+        route_ok = self.sim.valid_route(self.route) and bool(self.sim.unsent) and not self.over
+        y = top_bar.y + 14
+        r = top_bar.right
         btns = {
-            "send": Button(send_rect, "Send Pigeon", enabled=route_ok, accent=ACCENT_GREEN),
-            "clear": Button(clear_rect, "Clear Route", enabled=not self.over, accent=ACCENT_AMBER),
-            "restart": Button(restart_rect, "Restart", enabled=True, accent=ACCENT_BLUE),
+            "minus": Button(pygame.Rect(r - 548, y, 30, 34), "-", enabled=not self.over, accent=ACCENT_GREEN),
+            "send": Button(pygame.Rect(r - 514, y, 104, 34), f"Send x{self.send_count}", enabled=route_ok, accent=ACCENT_GREEN),
+            "plus": Button(pygame.Rect(r - 406, y, 30, 34), "+", enabled=not self.over, accent=ACCENT_GREEN),
+            "step": Button(pygame.Rect(r - 366, y, 70, 34), "Step", enabled=not self.over, accent=ACCENT_CYAN),
+            "play": Button(pygame.Rect(r - 290, y, 70, 34), "Pause" if self.auto_play else "Play", enabled=not self.over, accent=ACCENT_CYAN),
+            "clear": Button(pygame.Rect(r - 210, y, 108, 34), "Clear Route", enabled=not self.over, accent=ACCENT_AMBER),
+            "restart": Button(pygame.Rect(r - 92, y, 78, 34), "Restart", enabled=True, accent=ACCENT_BLUE),
         }
         if self.over:
             w, h = size
@@ -236,11 +239,28 @@ class NetworkGameUI:
         if not self.sim.valid_route(self.route):
             self.status_message = f"Complete the route to {self.level.dest.name} before sending."
             return
-        packet = self.sim.send(self.route)
-        if packet is not None:
+        if not self.sim.unsent:
+            self.status_message = "No pigeons left to send. Step until acks return or time out."
+            return
+        sent = self.sim.send(self.route, self.send_count)
+        if sent:
+            route_str = " > ".join(n.name for n in self.route)
+            self.dispatches.append((route_str, sent))
             self.status_message = (
-                f"Dispatched pigeon #{packet.number} along {len(self.route) - 1} airwave hops."
+                f"Queued {sent} pigeon{'s' if sent != 1 else ''} on {route_str}. Step to fly."
             )
+
+    def change_count(self, delta: int) -> None:
+        self.send_count = max(1, min(self.level.num_packets, self.send_count + delta))
+
+    def step(self) -> None:
+        if self.over:
+            return
+        self.sim.step()
+        self.since_step = 0.0
+        if self.sim.won:
+            self.over = True
+            self.auto_play = False
 
     def handle_event(self, event: pygame.event.Event, size: tuple[int, int]) -> None:
         top_bar, viewport, _ = self.layout_rects(*size)
@@ -254,6 +274,14 @@ class NetworkGameUI:
                     if btn.enabled and btn.rect.collidepoint(event.pos):
                         if key == "send":
                             self.send_packet()
+                        elif key == "minus":
+                            self.change_count(-1)
+                        elif key == "plus":
+                            self.change_count(1)
+                        elif key == "step":
+                            self.step()
+                        elif key == "play":
+                            self.auto_play = not self.auto_play
                         elif key == "clear":
                             self.clear_route()
                         elif key in ("restart", "play_again"):
@@ -271,6 +299,8 @@ class NetworkGameUI:
                     self.selected_node = None
             elif event.button == 3 and not self.over:
                 self.clear_route()
+        elif event.type == pygame.MOUSEWHEEL and not self.over:
+            self.change_count(event.y)
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_r:
                 self.reset_level()
@@ -281,6 +311,14 @@ class NetworkGameUI:
                 )
             elif event.key == pygame.K_SPACE:
                 self.send_packet()
+            elif event.key in (pygame.K_RETURN, pygame.K_RIGHT):
+                self.step()
+            elif event.key == pygame.K_p and not self.over:
+                self.auto_play = not self.auto_play
+            elif event.key in (pygame.K_UP, pygame.K_EQUALS, pygame.K_PLUS):
+                self.change_count(1)
+            elif event.key in (pygame.K_DOWN, pygame.K_MINUS):
+                self.change_count(-1)
             elif event.key == pygame.K_BACKSPACE and not self.over and len(self.route) > 1:
                 removed = self.route.pop()
                 self.status_message = f"Stepped back from {removed.name}."
@@ -312,11 +350,9 @@ class NetworkGameUI:
 
     def update(self, dt: float) -> None:
         self.elapsed += dt
-        if self.over:
-            return
-        self.sim.tick(dt)
-        if self.time_left <= 0:
-            self.over = True
+        self.since_step += dt
+        if self.auto_play and not self.over and self.since_step >= AUTO_STEP_SECONDS:
+            self.step()
 
     def draw(self, surface: pygame.Surface) -> None:
         size = surface.get_size()
@@ -342,26 +378,24 @@ class NetworkGameUI:
         pygame.draw.rect(surface, PANEL_BG, rect, border_radius=10)
         pygame.draw.rect(surface, PANEL_BORDER, rect, width=1, border_radius=10)
 
-        title = self.font_title.render(
-            f"PIGEON AIRWAVE NETWORK  ·  {self.level.name}", True, TEXT_PRIMARY
-        )
+        title = self.font_title.render("PIGEON AIRWAVE NETWORK", True, TEXT_PRIMARY)
         surface.blit(title, (rect.x + 16, rect.y + 9))
-
-        sub = self.font_small.render(self.status_message, True, ACCENT_CYAN)
-        surface.blit(sub, (rect.x + 16, rect.y + 36))
+        title_right = rect.x + 16 + title.get_width()
 
         # Compact live stats pills left of the action buttons
         stats = [
-            ("TIME", f"{self.time_left:5.1f}s", ACCENT_RED if self.time_left < 15 else ACCENT_CYAN),
-            ("SCORE", str(self.sim.score), ACCENT_AMBER),
-            ("ACKED", f"{self.sim.acked}/{self.sim.sent}", ACCENT_GREEN),
+            ("TICK", str(self.sim.tick), ACCENT_CYAN),
+            ("UNSENT", str(len(self.sim.unsent)), ACCENT_AMBER),
+            ("ACKED", f"{len(self.sim.acked)}/{self.sim.num_packets}", ACCENT_GREEN),
         ]
-        sx = btns["send"].rect.x - 14
+        sx = btns["minus"].rect.x - 14
+        pills_left = sx
         for label, val, accent in reversed(stats):
-            pill_w = 88
+            pill_w = 76
             sx -= pill_w
-            if sx < rect.x + 430:
+            if sx < title_right + 12:
                 break
+            pills_left = sx
             pill_rect = pygame.Rect(sx, rect.y + 11, pill_w, 40)
             pygame.draw.rect(surface, (15, 23, 36), pill_rect, border_radius=7)
             pygame.draw.rect(surface, PANEL_BORDER, pill_rect, width=1, border_radius=7)
@@ -371,7 +405,14 @@ class NetworkGameUI:
             surface.blit(val_s, val_s.get_rect(centerx=pill_rect.centerx, top=pill_rect.y + 18))
             sx -= 8
 
-        for key in ("send", "clear", "restart"):
+        # Status line, clipped so long messages never run under the stat pills
+        old_clip = surface.get_clip()
+        surface.set_clip(pygame.Rect(rect.x + 16, rect.y + 32, pills_left - rect.x - 24, 20))
+        sub = self.font_small.render(self.status_message, True, ACCENT_CYAN)
+        surface.blit(sub, (rect.x + 16, rect.y + 36))
+        surface.set_clip(old_clip)
+
+        for key in ("minus", "send", "plus", "step", "play", "clear", "restart"):
             btn = btns[key]
             btn.draw(surface, self.font_body, btn.rect.collidepoint(mouse_pos))
 
@@ -403,8 +444,8 @@ class NetworkGameUI:
             self._draw_node(surface, viewport, node, node in valid_next)
 
         for edge in self.level.graph.edges:
-            for packet in edge.current_packets:
-                self._draw_packet_pigeon(surface, viewport, edge, packet)
+            for i, (packet, dest) in enumerate(edge.in_transit):
+                self._draw_packet_pigeon(surface, viewport, edge, packet, dest, i)
 
         surface.set_clip(old_clip)
 
@@ -525,6 +566,16 @@ class NetworkGameUI:
             pygame.draw.rect(surface, ring_color, tag_rect.inflate(8, 4), border_radius=4)
             surface.blit(tag_surf, tag_rect)
 
+        # Processing progress arc around the node while working through a batch
+        if node.processing:
+            frac = min(1.0, node.progress / len(node.processing))
+            arc_rect = pygame.Rect(0, 0, (NODE_RADIUS + 7) * 2, (NODE_RADIUS + 7) * 2)
+            arc_rect.center = pos
+            start = math.pi / 2
+            pygame.draw.arc(surface, (40, 56, 80), arc_rect, 0, 2 * math.pi, 3)
+            if frac > 0:
+                pygame.draw.arc(surface, ACCENT_AMBER, arc_rect, start - 2 * math.pi * frac, start, 3)
+
         # Queue count badge on top-right of node if packets are waiting
         if node.current_packets:
             q_txt = self.font_badge.render(str(len(node.current_packets)), True, BG_COLOR)
@@ -536,13 +587,21 @@ class NetworkGameUI:
         surface.blit(name_surf, name_surf.get_rect(center=(pos[0], pos[1] + NODE_RADIUS + 14)))
 
     def _draw_packet_pigeon(
-        self, surface: pygame.Surface, viewport: pygame.Rect, edge: Edge, packet: Packet
+        self,
+        surface: pygame.Surface,
+        viewport: pygame.Rect,
+        edge: Edge,
+        packet: Packet,
+        dest: Node,
+        index: int,
     ) -> None:
-        dest = edge.current_packets[packet]
         start = edge.other(dest)
         sx, sy = self.node_pos(start, viewport)
         dx, dy = self.node_pos(dest, viewport)
-        t = edge.progress[packet]
+        # Pigeons sent this tick fly out after each step and hover short of the
+        # receiver until the next step lands them. Stagger so they don't stack.
+        flight = min(1.0, self.since_step / PIGEON_FLIGHT_SECONDS)
+        t = max(0.12, flight * 0.82 - index * 0.09)
         px = sx + (dx - sx) * t
         py = sy + (dy - sy) * t
 
@@ -579,6 +638,9 @@ class NetworkGameUI:
         y = rect.y + 14
         w = rect.w - 32
 
+        surface.blit(self.font_badge.render(self.level.name.upper(), True, TEXT_DIM), (x, y))
+        y += 18
+
         # Active route card
         surface.blit(self.font_heading.render("ACTIVE ROUTE", True, TEXT_PRIMARY), (x, y))
         y += 22
@@ -596,15 +658,28 @@ class NetworkGameUI:
         pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 1)
         y += 12
 
+        # Dispatch log: every route the player has sent pigeons down
+        surface.blit(self.font_heading.render("DISPATCHED", True, TEXT_PRIMARY), (x, y))
+        y += 20
+        if not self.dispatches:
+            surface.blit(self.font_small.render("Nothing sent yet.", True, TEXT_DIM), (x, y))
+            y += 18
+        for route_str, count in self.dispatches[-3:]:
+            y = self._draw_wrapped_text(
+                surface, f"{count} x {route_str}", self.font_small, TEXT_MUTED, x, y, w
+            )
+        y += 6
+        pygame.draw.line(surface, PANEL_BORDER, (x, y), (rect.right - 16, y), 1)
+        y += 12
+
         # Ack telemetry
         surface.blit(self.font_heading.render("DELIVERY TELEMETRY", True, TEXT_PRIMARY), (x, y))
         y += 22
-        if self.sim.last_ack:
-            num, latency, pts = self.sim.last_ack
-            ack_msg = f"Last Ack #{num}: {latency:.1f}s (+{pts} pts)"
-            surface.blit(self.font_small.render(ack_msg, True, ACCENT_GREEN), (x, y))
-        else:
-            surface.blit(self.font_small.render("No acknowledgements yet.", True, TEXT_DIM), (x, y))
+        summary = (
+            f"Delivered: {len(self.sim.delivered)}   Acked: {len(self.sim.acked)}"
+            f"/{self.sim.num_packets}"
+        )
+        surface.blit(self.font_small.render(summary, True, ACCENT_GREEN), (x, y))
         y += 20
 
         summary = f"Timed out: {self.sim.timed_out}   In flight: {len(self.sim.awaiting_ack)}"
@@ -619,10 +694,10 @@ class NetworkGameUI:
             y += 18
         else:
             for num, sent_at in waiting:
-                age = self.sim.time - sent_at
-                col = TEXT_PRIMARY if age <= self.level.latency_threshold else EDGE_BUSY
+                age = self.sim.tick - sent_at
+                col = TEXT_PRIMARY if age <= self.sim.ack_timeout * 0.66 else EDGE_BUSY
                 bar_w = min(1.0, age / self.sim.ack_timeout)
-                surface.blit(self.font_small.render(f"#{num:<3} {age:4.1f}s", True, col), (x, y))
+                surface.blit(self.font_small.render(f"#{num:<3} {age:3d}t", True, col), (x, y))
                 bar_bg = pygame.Rect(x + 86, y + 4, w - 86, 7)
                 pygame.draw.rect(surface, (15, 23, 36), bar_bg, border_radius=3)
                 fill_w = max(2, int(bar_bg.w * bar_w))
@@ -648,7 +723,8 @@ class NetworkGameUI:
             y += 22
             info = [
                 f"Role: {role}",
-                f"Queued packets: {len(node.current_packets)}",
+                f"Processes: {node.process_rate:g} pigeons/tick",
+                f"Inbox {len(node.inbox)}  ·  Working {len(node.processing)}  ·  Out {len(node.outbox)}",
                 f"Airwave links: {len(node.edges)}",
             ]
             if self.debug:
@@ -665,7 +741,7 @@ class NetworkGameUI:
             )
             y += 22
             info = [
-                f"Load: {len(edge.current_packets)} / {edge.capacity} pigeons",
+                f"Load: {len(edge.current_packets)} / {edge.capacity} pigeons per tick",
                 f"Cat loss chance: {int(edge.fail_chance * 100)}%",
             ]
             for line in info:
@@ -678,9 +754,9 @@ class NetworkGameUI:
             pygame.draw.line(surface, PANEL_BORDER, (x, footer_y - 8), (rect.right - 16, footer_y - 8), 1)
             controls = [
                 "Click node: extend / cut back route",
-                "Right-click: clear route",
-                "Space: send pigeon  |  R: restart",
-                "D: toggle debug node status",
+                "Space: send  |  Up/Down/wheel: amount",
+                "Enter/Right: step  |  P: auto-play",
+                "Right-click: clear  |  R: restart  |  D: debug",
             ]
             for i, line in enumerate(controls):
                 surface.blit(self.font_small.render(line, True, TEXT_DIM), (x, footer_y + i * 20))
@@ -702,11 +778,11 @@ class NetworkGameUI:
         pygame.draw.rect(surface, ACCENT_CYAN, card, width=2, border_radius=14)
 
         lines = [
-            (self.font_big, "Time's Up!", TEXT_PRIMARY, card.y + 42),
-            (self.font_title, f"Final Score: {self.sim.score}", ACCENT_AMBER, card.y + 98),
+            (self.font_big, "Network Restored!", TEXT_PRIMARY, card.y + 42),
+            (self.font_title, f"Finished in {self.sim.tick} ticks", ACCENT_AMBER, card.y + 98),
             (
                 self.font_body,
-                f"{self.sim.acked} of {self.sim.sent} packets acknowledged  ·  {self.sim.timed_out} timed out",
+                f"All {self.sim.num_packets} pigeons acked  ·  {self.sim.timed_out} timed out and resent",
                 TEXT_MUTED,
                 card.y + 138,
             ),

@@ -13,14 +13,15 @@ class Graph:
         self.nodes: dict[str, Node] = {}
         self.edges: list[Edge] = []
 
-    def add_node(self, name: str, x: float = 0.0, y: float = 0.0) -> Node:
+    def add_node(self, name: str, process_rate: float = 1.0,
+                 x: float = 0.0, y: float = 0.0) -> Node:
         if name in self.nodes:
             raise ValueError(f"node {name!r} already exists")
-        node = Node(name, x, y)
+        node = Node(name, process_rate, x, y)
         self.nodes[name] = node
         return node
 
-    def connect(self, a: str, b: str, capacity: int, fail_chance: float) -> Edge:
+    def connect(self, a: str, b: str, capacity: int, fail_chance: float = 0.0) -> Edge:
         """Create a two-way edge between nodes named `a` and `b`."""
         node_a, node_b = self.nodes[a], self.nodes[b]
         if node_a.edge_to(node_b) is not None:
@@ -35,7 +36,6 @@ class Graph:
         return self.nodes[a].edge_to(self.nodes[b])
 
     def node_at(self, x: float, y: float, radius: float) -> Node | None:
-        """The node within `radius` pixels of (x, y), if any."""
         for node in self.nodes.values():
             if math.dist((x, y), node.pos) <= radius:
                 return node

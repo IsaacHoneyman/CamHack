@@ -9,19 +9,38 @@ if TYPE_CHECKING:
 
 
 class Node:
-    """A person in the network. Holds packets and knows its own edges."""
+    """A person in the network.
 
-    def __init__(self, name: str, x: float = 0.0, y: float = 0.0):
+    Packets arrive in the inbox. When the person is free they take the whole
+    inbox as one batch and work through it at `process_rate` packets per tick
+    (can be fractional, e.g. 0.5 = one packet every two ticks). Nothing is
+    passed on until the entire batch is done; then the batch moves to the
+    outbox to be sent along edges. Packets that arrive mid-batch wait for the
+    next batch.
+    """
+
+    def __init__(self, name: str, process_rate: float = 1.0, x: float = 0.0, y: float = 0.0):
+        if process_rate <= 0:
+            raise ValueError("process_rate must be positive")
         self.name = name
-        self.x = x  # screen position
+        self.process_rate = process_rate
+        self.x = x
         self.y = y
-        self.current_packets: deque[Packet] = deque()
         self.edges: list[Edge] = []  # adjacency list
-        self.is_down = False  # hidden from the player; they have to work it out
+        self.is_down = False         # hidden from the player
+
+        self.inbox: deque[Packet] = deque()
+        self.processing: list[Packet] = []
+        self.progress = 0.0          # packets' worth of work done on current batch
+        self.outbox: deque[Packet] = deque()
 
     @property
     def pos(self) -> tuple[float, float]:
         return (self.x, self.y)
+
+    @property
+    def current_packets(self) -> list[Packet]:
+        return [*self.inbox, *self.processing, *self.outbox]
 
     def add_edge(self, edge: Edge) -> None:
         if edge not in self.edges:
@@ -31,20 +50,38 @@ class Node:
         return [edge.other(self) for edge in self.edges]
 
     def edge_to(self, other: Node) -> Edge | None:
-        """The edge connecting this node to `other`, or None if not adjacent."""
         for edge in self.edges:
             if edge.other(self) is other:
                 return edge
         return None
 
     def receive(self, packet: Packet) -> None:
-        self.current_packets.append(packet)
+        self.inbox.append(packet)
+
+    def process(self) -> list[Packet]:
+        """Do one tick of work. Returns the batch if it finished this tick."""
+        if not self.processing:
+            if not self.inbox:
+                return []
+            self.processing = list(self.inbox)
+            self.inbox.clear()
+            self.progress = 0.0
+
+        self.progress += self.process_rate
+        if self.progress + 1e-9 >= len(self.processing):
+            done, self.processing = self.processing, []
+            self.progress = 0.0
+            return done
+        return []
 
     def crash(self) -> list[Packet]:
-        """Node goes down. Returns the packets it was holding, which are lost."""
+        """Node goes down. Returns every packet it was holding (all lost)."""
         self.is_down = True
-        dropped = list(self.current_packets)
-        self.current_packets.clear()
+        dropped = self.current_packets
+        self.inbox.clear()
+        self.processing = []
+        self.outbox.clear()
+        self.progress = 0.0
         return dropped
 
     def recover(self) -> None:

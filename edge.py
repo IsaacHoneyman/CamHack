@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import random
 from typing import TYPE_CHECKING
 
@@ -10,11 +9,10 @@ if TYPE_CHECKING:
 
 
 class Edge:
-    """A two-way link between two nodes that carries packets.
+    """A two-way link between two people.
 
-    Capacity is shared by both directions. Each packet on the edge is
-    stored with the node it is heading towards (packets only know their
-    number) and how far along the edge it is, from 0.0 to 1.0.
+    `capacity` is how many packets the edge can carry per tick, shared by
+    both directions. A packet sent on tick t arrives on tick t + 1.
     """
 
     def __init__(self, node_a: Node, node_b: Node, capacity: int, fail_chance: float):
@@ -29,58 +27,37 @@ class Edge:
         self.node_b = node_b
         self.capacity = capacity
         self.fail_chance = fail_chance
-        self.current_packets: dict[Packet, Node] = {}  # packet -> node it's heading to
-        self.progress: dict[Packet, float] = {}        # packet -> 0.0 .. 1.0
+        self.in_transit: list[tuple[Packet, Node]] = []  # (packet, node it's heading to)
 
     @property
-    def length(self) -> float:
-        return math.dist(self.node_a.pos, self.node_b.pos)
+    def current_packets(self) -> list[Packet]:
+        return [packet for packet, _ in self.in_transit]
 
     def other(self, node: Node) -> Node:
-        """Given one end of the edge, return the other end."""
         if node is self.node_a:
             return self.node_b
         if node is self.node_b:
             return self.node_a
         raise ValueError(f"{node!r} is not on this edge")
 
-    def is_full(self) -> bool:
-        return len(self.current_packets) >= self.capacity
+    def has_room(self) -> bool:
+        return len(self.in_transit) < self.capacity
 
-    def add_packet(self, packet: Packet, sender: Node) -> bool:
-        """Send a packet from `sender` to the other end. Returns False if full."""
-        if self.is_full():
+    def send(self, packet: Packet, sender: Node) -> bool:
+        """Put a packet on the edge this tick. Returns False if at capacity."""
+        if not self.has_room():
             return False
-        self.current_packets[packet] = self.other(sender)
-        self.progress[packet] = 0.0
+        self.in_transit.append((packet, self.other(sender)))
         return True
 
-    def remove_packet(self, packet: Packet) -> Node:
-        """Take a packet off the edge and return the node it was heading to."""
-        del self.progress[packet]
-        return self.current_packets.pop(packet)
-
-    def advance(self, dt: float, speed: float) -> list[Packet]:
-        """Move every packet along by `speed` pixels/sec. Returns those that arrived."""
-        step = speed * dt / max(self.length, 1.0)
-        arrived = []
-        for packet in self.progress:
-            self.progress[packet] = min(1.0, self.progress[packet] + step)
-            if self.progress[packet] >= 1.0:
-                arrived.append(packet)
+    def deliver(self) -> list[tuple[Packet, Node]]:
+        """Empty the edge, returning (packet, destination) for everything on it."""
+        arrived, self.in_transit = self.in_transit, []
         return arrived
 
-    def position_of(self, packet: Packet) -> tuple[float, float]:
-        """Where a packet on this edge should be drawn."""
-        dest = self.current_packets[packet]
-        start = self.other(dest)
-        t = self.progress[packet]
-        return (start.x + (dest.x - start.x) * t, start.y + (dest.y - start.y) * t)
-
     def roll_failure(self) -> bool:
-        """Returns True if a packet sent over this edge gets lost."""
         return random.random() < self.fail_chance
 
     def __repr__(self) -> str:
         return (f"Edge({self.node_a.name} <-> {self.node_b.name}, "
-                f"{len(self.current_packets)}/{self.capacity}, fail={self.fail_chance})")
+                f"{len(self.in_transit)}/{self.capacity} per tick, fail={self.fail_chance})")

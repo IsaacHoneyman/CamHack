@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from graph import Graph
 from node import Node
+from simulation import Simulation
 
 
 @dataclass
@@ -12,29 +13,34 @@ class Level:
     graph: Graph
     source: Node
     dest: Node
-    duration: float            # seconds
-    latency_threshold: float   # round trip (send -> ack) for full points
-    crash_rate: float          # chance per node per second of going down
+    num_packets: int
+    ack_timeout: int       # ticks
+    crash_chance: float    # per person per tick
+
+    def new_simulation(self) -> Simulation:
+        return Simulation(self.graph, self.source, self.dest, self.num_packets,
+                          ack_timeout=self.ack_timeout, crash_chance=self.crash_chance)
 
 
 def level_one() -> Level:
     g = Graph()
-    nodes = {
-        "You":  (80, 390),
-        "Ana":  (250, 200),
-        "Ben":  (250, 390),
-        "Cleo": (250, 580),
-        "Dev":  (470, 150),
-        "Eli":  (470, 390),
-        "Fay":  (470, 610),
-        "Gus":  (690, 260),
-        "Hana": (690, 520),
-        "HQ":   (900, 390),
+    # name: (packets per tick, x, y)
+    people = {
+        "You":  (3.0, 80, 390),
+        "Ana":  (1.0, 250, 200),
+        "Ben":  (2.0, 250, 390),
+        "Cleo": (0.5, 250, 580),
+        "Dev":  (1.5, 470, 150),
+        "Eli":  (1.0, 470, 390),
+        "Fay":  (2.0, 470, 610),
+        "Gus":  (1.0, 690, 260),
+        "Hana": (1.5, 690, 520),
+        "HQ":   (3.0, 900, 390),
     }
-    for name, (x, y) in nodes.items():
-        g.add_node(name, x, y)
+    for name, (rate, x, y) in people.items():
+        g.add_node(name, rate, x, y)
 
-    # (a, b, capacity, fail_chance)
+    # (a, b, packets per tick, fail_chance)
     links = [
         ("You", "Ana", 2, 0.05),
         ("You", "Ben", 3, 0.02),
@@ -61,7 +67,7 @@ def level_one() -> Level:
         graph=g,
         source=g.nodes["You"],
         dest=g.nodes["HQ"],
-        duration=120.0,
-        latency_threshold=12.0,
-        crash_rate=0.01,
+        num_packets=20,
+        ack_timeout=30,
+        crash_chance=0.01,
     )
