@@ -13,6 +13,9 @@ class Edge:
 
     `capacity` is how many packets the edge can carry per tick, shared by
     both directions. A packet sent on tick t arrives on tick t + 1.
+
+    Each tick the edge has `fail_chance` of failing *for that tick only*:
+    every packet arriving over it that tick is lost. It works again next tick.
     """
 
     def __init__(self, node_a: Node, node_b: Node, capacity: int, fail_chance: float):
@@ -27,6 +30,7 @@ class Edge:
         self.node_b = node_b
         self.capacity = capacity
         self.fail_chance = fail_chance
+        self.failed = False  # True if the edge is down for the current tick
         self.in_transit: list[tuple[Packet, Node]] = []  # (packet, node it's heading to)
 
     @property
@@ -56,7 +60,9 @@ class Edge:
         return arrived
 
     def roll_failure(self) -> bool:
-        return random.random() < self.fail_chance
+        """Decide whether the edge is down for this tick."""
+        self.failed = random.random() < self.fail_chance
+        return self.failed
 
     def __repr__(self) -> str:
         return (f"Edge({self.node_a.name} <-> {self.node_b.name}, "

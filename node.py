@@ -17,6 +17,10 @@ class Node:
     passed on until the entire batch is done; then the batch moves to the
     outbox to be sent along edges. Packets that arrive mid-batch wait for the
     next batch.
+
+    A crashed person stays down (losing everything they held, and anything
+    that arrives) until the player reboots them. A reboot is attempted on the
+    next tick and only sometimes works (see Simulation.reboot_chances).
     """
 
     def __init__(self, name: str, process_rate: float = 1.0, x: float = 0.0, y: float = 0.0):
@@ -27,7 +31,10 @@ class Node:
         self.x = x
         self.y = y
         self.edges: list[Edge] = []  # adjacency list
-        self.is_down = False         # hidden from the player
+
+        self.is_down = False         # crashed; hidden from the player
+        self.reboot_pending = False  # a reboot will be attempted next tick
+        self.reboot_attempts = 0     # attempts made during the current outage
 
         self.inbox: deque[Packet] = deque()
         self.processing: list[Packet] = []
@@ -75,7 +82,7 @@ class Node:
         return []
 
     def crash(self) -> list[Packet]:
-        """Node goes down. Returns every packet it was holding (all lost)."""
+        """Go down. Returns every packet that was being held (all lost)."""
         self.is_down = True
         dropped = self.current_packets
         self.inbox.clear()
@@ -84,8 +91,17 @@ class Node:
         self.progress = 0.0
         return dropped
 
+    def request_reboot(self) -> list[Packet]:
+        """Queue a reboot for next tick. Rebooting a healthy person restarts
+        them too (they go down now), losing whatever they hold. Returns the
+        packets lost."""
+        dropped = [] if self.is_down else self.crash()
+        self.reboot_pending = True
+        return dropped
+
     def recover(self) -> None:
         self.is_down = False
+        self.reboot_attempts = 0
 
     def __repr__(self) -> str:
         return f"Node({self.name})"

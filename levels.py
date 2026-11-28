@@ -14,12 +14,15 @@ class Level:
     source: Node
     dest: Node
     num_packets: int
-    ack_timeout: int       # ticks
+    ack_timeout: int       # ticks before an unacked packet shows as overdue (display only)
     crash_chance: float    # per person per tick
+    # success chance of 1st, 2nd, 3rd, 4th+ reboot attempt (placeholder values)
+    reboot_chances: tuple[float, ...] = (0.5, 0.75, 0.9, 1.0)
 
     def new_simulation(self) -> Simulation:
         return Simulation(self.graph, self.source, self.dest, self.num_packets,
-                          ack_timeout=self.ack_timeout, crash_chance=self.crash_chance)
+                          ack_timeout=self.ack_timeout, crash_chance=self.crash_chance,
+                          reboot_chances=self.reboot_chances)
 
 
 def level_one() -> Level:
@@ -40,7 +43,7 @@ def level_one() -> Level:
     for name, (rate, x, y) in people.items():
         g.add_node(name, rate, x, y)
 
-    # (a, b, packets per tick, fail_chance)
+    # (a, b, packets per tick, chance per tick the link is down for that tick)
     links = [
         ("You", "Ana", 2, 0.05),
         ("You", "Ben", 3, 0.02),
