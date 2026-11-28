@@ -50,9 +50,7 @@ POUNCE_SECONDS = 0.8           # cat leaping at a pigeon and back
 POPUP_SECONDS = 1.3
 
 EGG_IMAGE = Path(__file__).resolve().parent.parent / "image.png"
-EGG_CODE = "sigeonpex"
-LOVE_SECONDS = 10.0
-HEART_PINK = (255, 132, 182)
+PEX_POPUP_SECONDS = 2.6   # how long "SIGEON PEX TIME" stays up
 HEART_RED = (238, 72, 110)
 INTRO_SECONDS = 3.2            # level title banner
 
@@ -128,19 +126,6 @@ def draw_star(surface: pygame.Surface, centre: tuple[float, float], r: float,
         pts.append((cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
     pygame.draw.polygon(surface, fill, pts)
     pygame.draw.polygon(surface, outline, pts, 3)
-
-
-def draw_heart(surface: pygame.Surface, colour, centre: tuple[float, float], size: float) -> None:
-    """A cartoon heart with an outline; `size` is roughly its half-width."""
-    x, y = centre
-    for col, grow in ((OUTLINE, 2), (colour, 0)):
-        r = size * 0.5 + grow
-        pygame.draw.circle(surface, col, (x - size * 0.48, y - size * 0.2), r)
-        pygame.draw.circle(surface, col, (x + size * 0.48, y - size * 0.2), r)
-        pygame.draw.polygon(surface, col, [(x - size - grow, y + size * 0.05),
-                                           (x + size + grow, y + size * 0.05),
-                                           (x, y + size * 1.15 + grow * 1.5)])
-    pygame.draw.circle(surface, (255, 235, 245), (x - size * 0.55, y - size * 0.35), max(1, size * 0.15))
 
 
 def draw_dashed_line(surface, colour, a, b, width=2, dash=10, gap=7, offset=0.0) -> None:
@@ -271,10 +256,10 @@ class NetworkGameUI:
         self.cat_exits: list[dict] = []
         self.popups: list[dict] = []
         self.particles: list[dict] = []
-        self.egg_buffer = ""       # letters typed towards the easter egg code
-        self.love_until = -1.0     # sigeon pex mode is on while elapsed < this
-        self.hearts: list[dict] = []
-        self._egg_card: tuple | None = None  # (screen size, full-screen easter egg art)
+        self.pex_mode = False      # sigeon pex mode (Ctrl+S+P): 1 step = 2 ticks, image everywhere
+        self.pex_since = -99.0     # when it was last switched on (for the big popup)
+        self._keys_held: set[int] = set()
+        self._pex_cache: dict[tuple, pygame.Surface | None] = {}  # scaled easter egg images
         self._big_font = pygame.font.SysFont(["comicsansms", "dejavusans", "verdana", "sans"], 120, bold=True)
         self._tag_cache: dict[tuple, pygame.Surface] = {}  # pigeon number tags
         self._splice_cache: dict[tuple, list[Node] | None] = {}  # reroute previews
@@ -790,6 +775,11 @@ class NetworkGameUI:
         )
 
     def step(self) -> None:
+        """Advance one tick (two in sigeon pex mode)."""
+        for _ in range(2 if self.pex_mode else 1):
+            self._step_once()
+
+    def _step_once(self) -> None:
         if self.over:
             return
         self.sim.step()
@@ -892,8 +882,13 @@ class NetworkGameUI:
         return btns
 
     def handle_event(self, event: pygame.event.Event, size: tuple[int, int]) -> None:
-        if self.love_active:
-            return  # sigeon pex: the game is unplayable until it's over
+        if event.type == pygame.KEYUP:
+            self._keys_held.discard(event.key)
+            return
+        if event.type == pygame.KEYDOWN:
+            self._keys_held.add(event.key)
+            if self._pex_combo(event):
+                return
         if self.show_help:
             if event.type in (pygame.MOUSEBUTTONDOWN, pygame.KEYDOWN):
                 self.show_help = False
@@ -1009,8 +1004,6 @@ class NetworkGameUI:
 
         elif event.type == pygame.KEYDOWN:
             key = event.key
-            if self._egg_key(event, viewport):
-                return
             if key in (pygame.K_h, pygame.K_SLASH, pygame.K_QUESTION):
                 self.show_help = True
             elif key == pygame.K_m:
@@ -1096,126 +1089,80 @@ class NetworkGameUI:
                 "size": random.uniform(3, 6) if sparkle else random.uniform(7, 12),
             })
 
-    # ---- easter egg: type "sigeon pex"
+    # ---- easter egg: Ctrl+S+P = sigeon pex mode
 
-    def _egg_key(self, event: pygame.event.Event, viewport: pygame.Rect) -> bool:
-        """Track typing towards EGG_CODE. Returns True to swallow the key, so the
-        tail of the phrase (n, space, p) doesn't also trigger its normal action."""
-        ch = (event.unicode or "").lower()
-        if ch == " " and self.egg_buffer == "sigeon":
-            return True
-        if not ch.isalpha():
-            self.egg_buffer = ""
+    def _pex_combo(self, event: pygame.event.Event) -> bool:
+        """Ctrl held with S and P both down (either order) toggles sigeon pex mode."""
+        if event.key not in (pygame.K_s, pygame.K_p):
             return False
-        buf = self.egg_buffer + ch
-        while buf and not EGG_CODE.startswith(buf):
-            buf = buf[1:]
-        self.egg_buffer = buf
-        if buf == EGG_CODE:
-            self.egg_buffer = ""
-            self._sigeon_pex(viewport)
-            return True
-        return len(buf) >= 6
+        ctrl = (event.mod & pygame.KMOD_CTRL) or self._keys_held & {pygame.K_LCTRL, pygame.K_RCTRL}
+        if not ctrl or not {pygame.K_s, pygame.K_p} <= self._keys_held:
+            return False
+        self.pex_mode = not self.pex_mode
+        if self.pex_mode:
+            self.pex_since = self.elapsed
+            self.sfx.play("win")
+            self.status_message = "SIGEON PEX TIME! Every step is 2 ticks now. Ctrl+S+P again to stop."
+        else:
+            self.status_message = "Sigeon pex mode off."
+        return True
 
-    def _sigeon_pex(self, viewport: pygame.Rect) -> None:
-        """Take over the whole screen for LOVE_SECONDS: the game can't be played
-        until it ends (Esc still quits, handled in main.py)."""
-        self.love_until = self.elapsed + LOVE_SECONDS
-        self.drag = None
-        self.status_message = "Sigeon pex! Love is in the airwaves."
-        self.sfx.play("win")
+    def _pex_image(self, size: tuple[int, int], mode: str) -> pygame.Surface | None:
+        """image.png scaled for the mode: 'cover' fills `size` (cropped, faded for the map),
+        'bird' is a small framed portrait to fly instead of a pigeon. None if missing."""
+        key = (size, mode)
+        if key not in self._pex_cache:
+            try:
+                photo = pygame.image.load(str(EGG_IMAGE)).convert()
+            except (pygame.error, FileNotFoundError):
+                photo = None
+            img = None
+            if photo is not None:
+                pw, ph = photo.get_size()
+                if mode == "cover":
+                    k = max(size[0] / pw, size[1] / ph)
+                    big = pygame.transform.smoothscale(photo, (int(pw * k) + 1, int(ph * k) + 1))
+                    img = pygame.Surface(size)
+                    img.blit(big, big.get_rect(center=(size[0] // 2, size[1] // 2)))
+                    fade = pygame.Surface(size, pygame.SRCALPHA)
+                    fade.fill((255, 255, 255, 70))  # keep the network readable on top
+                    img.blit(fade, (0, 0))
+                else:
+                    k = min(size[0] / pw, size[1] / ph)
+                    w, h = int(pw * k), int(ph * k)
+                    img = pygame.Surface((w + 4, h + 4), pygame.SRCALPHA)
+                    pygame.draw.rect(img, OUTLINE, img.get_rect(), border_radius=3)
+                    img.blit(pygame.transform.smoothscale(photo, (w, h)), (2, 2))
+            self._pex_cache[key] = img
+        return self._pex_cache[key]
 
-    def _spawn_heart(self, x: float, y: float) -> None:
-        self.hearts.append({
-            "x": x, "y": y, "start": self.elapsed, "life": random.uniform(1.4, 2.4),
-            "vx": random.uniform(-18, 18), "vy": random.uniform(-70, -40),
-            "size": random.uniform(7, 13), "phase": random.uniform(0, 6.3),
-            "colour": random.choice([HEART_PINK, HEART_RED, (255, 196, 220)]),
-        })
+    def _bird_sprite(self, is_ack: bool, frame: int, facing_right: bool, reboot: bool = False) -> pygame.Surface:
+        """The bird to draw for a pigeon: the level's species, or the image in pex mode."""
+        if self.pex_mode:
+            img = self._pex_image((30, 46), "bird")
+            if img is not None:
+                return img
+        return self.sprites.get_pigeon(is_ack, frame, facing_right, self.bird_species, reboot=reboot)
 
-    @property
-    def love_active(self) -> bool:
-        return self.elapsed < self.love_until
-
-    def _egg_backdrop(self, size: tuple[int, int]) -> pygame.Surface:
-        """Full-screen easter egg art: image.png blurred and zoomed to cover the screen,
-        pink-tinted, with the whole picture full-height in the middle. Cached per size."""
-        if self._egg_card is not None and self._egg_card[0] == size:
-            return self._egg_card[1]
-        w, h = size
-        art = pygame.Surface(size)
-        art.fill((255, 150, 190))
-        try:
-            photo = pygame.image.load(str(EGG_IMAGE)).convert()
-        except (pygame.error, FileNotFoundError):
-            photo = None
-        if photo is not None:
-            pw, ph = photo.get_size()
-            cover = max(w / pw, h / ph)
-            bg = pygame.transform.smoothscale(photo, (max(1, int(pw * cover / 12)), max(1, int(ph * cover / 12))))
-            bg = pygame.transform.smoothscale(bg, (int(pw * cover), int(ph * cover)))  # cheap blur
-            art.blit(bg, bg.get_rect(center=(w // 2, h // 2)))
-            tint = pygame.Surface(size, pygame.SRCALPHA)
-            tint.fill((255, 90, 160, 110))
-            art.blit(tint, (0, 0))
-            fit = h * 0.86 / ph
-            main = pygame.transform.smoothscale(photo, (int(pw * fit), int(ph * fit)))
-            frame = main.get_rect(center=(w // 2, h // 2 + h * 0.03)).inflate(20, 20)
-            pygame.draw.rect(art, OUTLINE, frame.move(8, 10), border_radius=10)
-            pygame.draw.rect(art, (252, 248, 240), frame, border_radius=10)
-            art.blit(main, main.get_rect(center=frame.center))
-        self._egg_card = (size, art)
-        return art
-
-    def _draw_love_takeover(self, surface: pygame.Surface) -> None:
-        """Sigeon pex: cover the entire screen until love mode ends."""
-        w, h = surface.get_size()
-        left = self.love_until - self.elapsed
-        age = LOVE_SECONDS - left
-        surface.blit(self._egg_backdrop((w, h)), (0, 0))
-
-        # Hearts rising across the whole screen
-        if random.random() < 0.6:
-            self._spawn_heart(random.uniform(0, w), h + 10)
-            self.hearts[-1]["life"] = random.uniform(3.0, 5.0)
-            self.hearts[-1]["vy"] = random.uniform(-260, -160)
-            self.hearts[-1]["size"] = random.uniform(12, 30)
-        self._draw_hearts(surface, None)
-
-        # Giant title, bouncing in then pulsing
-        pop = ease_out_back(min(1.0, age / 0.45))
-        beat = 1 + 0.06 * math.sin(self.elapsed * 8)
-        title = self._big_font.render("SIGEON PEX", True, HEART_RED)
-        outline = self._big_font.render("SIGEON PEX", True, OUTLINE)
+    def _draw_pex_popup(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
+        """Big "SIGEON PEX TIME" banner when the mode switches on."""
+        age = self.elapsed - self.pex_since
+        if not self.pex_mode or age > PEX_POPUP_SECONDS:
+            return
+        pop = ease_out_back(min(1.0, age / 0.4))
+        beat = 1 + 0.05 * math.sin(self.elapsed * 9)
+        title = self._big_font.render("SIGEON PEX TIME", True, HEART_RED)
+        outline = self._big_font.render("SIGEON PEX TIME", True, OUTLINE)
         card = pygame.Surface((title.get_width() + 16, title.get_height() + 16), pygame.SRCALPHA)
         for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4), (6, 7)):
             card.blit(outline, (8 + dx, 8 + dy))
         card.blit(title, (8, 8))
-        card = pygame.transform.rotozoom(card, math.sin(self.elapsed * 2.4) * 5, max(0.05, pop * beat))
-        surface.blit(card, card.get_rect(center=(w // 2, int(h * 0.13))))
-        for side in (-1, 1):
-            draw_heart(surface, HEART_PINK, (w // 2 + side * (card.get_width() // 2 + 50), h * 0.13), 30 * beat)
-
-        # Countdown
-        msg = self.font_title.render(f"Game resumes in {max(1, math.ceil(left))}...", True, (255, 255, 255))
-        pill = msg.get_rect(center=(w // 2, int(h * 0.94))).inflate(36, 16)
-        pygame.draw.rect(surface, OUTLINE, pill.move(0, 4), border_radius=18)
-        pygame.draw.rect(surface, HEART_RED, pill, border_radius=18)
-        pygame.draw.rect(surface, OUTLINE, pill, width=3, border_radius=18)
-        surface.blit(msg, msg.get_rect(center=pill.center))
-
-    def _draw_hearts(self, surface: pygame.Surface, vp: pygame.Rect | None) -> None:
-        if vp is not None and self.elapsed < self.love_until and random.random() < 0.12:
-            nodes = list(self.level.graph.nodes.values())
-            x, y = self.node_pos(random.choice(nodes), vp)
-            self._spawn_heart(x + random.uniform(-24, 24), y - 24)
-        for h in self.hearts:
-            age = self.elapsed - h["start"]
-            x = h["x"] + h["vx"] * age + math.sin(self.elapsed * 3 + h["phase"]) * 6
-            y = h["y"] + h["vy"] * age
-            size = h["size"] * min(1.0, age * 5) * max(0.0, 1 - age / h["life"]) ** 0.5
-            if size > 1:
-                draw_heart(surface, h["colour"], (x, y), size)
+        scale = min(1.0, (vp.w - 60) / card.get_width()) * max(0.05, pop * beat)
+        card = pygame.transform.rotozoom(card, math.sin(self.elapsed * 2.4) * 4, scale)
+        fade = PEX_POPUP_SECONDS - age
+        if fade < 0.5:
+            card.set_alpha(int(255 * fade / 0.5))
+        surface.blit(card, card.get_rect(center=vp.center))
 
     def _anchor_pos(self, anchor, vp: pygame.Rect) -> tuple[float, float]:
         kind, obj = anchor
@@ -1234,7 +1181,6 @@ class NetworkGameUI:
         now = self.elapsed
         self.popups = [p for p in self.popups if now - p["start"] < p["dur"]]
         self.particles = [p for p in self.particles if now - p["start"] < p["life"]]
-        self.hearts = [h for h in self.hearts if now - h["start"] < h["life"]]
         self.pounces = [p for p in self.pounces if now - p["start"] < POUNCE_SECONDS]
         self.cat_exits = [c for c in self.cat_exits if now - c["start"] < CAT_LEAP_SECONDS]
         for c in self.confetti:
@@ -1262,20 +1208,18 @@ class NetworkGameUI:
             self._draw_game_over(surface, size, btns, mouse_pos)
         if self.show_help:
             self._draw_help(surface, size)
-        if self.love_active:
-            self._draw_love_takeover(surface)
         self._update_cursor(btns, mouse_pos)
 
     def _update_cursor(self, btns: dict, mouse_pos: tuple[int, int]) -> None:
         """Own the system pointer: a hand over anything clickable, the normal arrow
         everywhere else. Re-applied every second so a pointer shape changed by the
         OS/window system (e.g. while drawing a route) can never stay stuck."""
-        clickable = not self.show_help and not self.love_active and (
+        clickable = not self.show_help and (
             any(b.enabled and b.rect.collidepoint(mouse_pos) for b in btns.values())
             or (not self.over and (self.hovered_node or self.hover_cat or self.hover_lane
                                    or self.drag is not None)))
         want = pygame.SYSTEM_CURSOR_HAND if clickable else pygame.SYSTEM_CURSOR_ARROW
-        if self.reboot_mode and not self.over and not self.show_help and not self.love_active:
+        if self.reboot_mode and not self.over and not self.show_help:
             want = pygame.SYSTEM_CURSOR_CROSSHAIR
         if want != self._cursor or self.elapsed - self._cursor_set_at > 1.0:
             try:
@@ -1363,8 +1307,8 @@ class NetworkGameUI:
         self._draw_drag(surface, vp, under=False)
         self._draw_hints(surface, vp)
         self._draw_particles(surface, vp)
-        self._draw_hearts(surface, vp)
         self._draw_popups(surface, vp)
+        self._draw_pex_popup(surface, viewport)
         self._draw_cursor_tip(surface, vp)
 
         surface.set_clip(old_clip)
@@ -1378,6 +1322,11 @@ class NetworkGameUI:
         return ("pigeon", "seagull", "puffin")[self.level_index % 3]
 
     def _draw_level_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
+        if self.pex_mode:
+            art = self._pex_image(rect.size, "cover")
+            if art is not None:
+                surface.blit(art, rect.topleft)
+                return
         theme = self.level_index % 3
         if theme == 0:
             self._draw_park_backdrop(surface, rect)
@@ -2097,8 +2046,8 @@ class NetworkGameUI:
         is_ack = self.sim.is_ack(packet)
         is_reboot = self.sim.is_reboot(packet)
         facing_right = dx >= sx
-        sprite = self.sprites.get_pigeon(is_ack, int((self.elapsed * 11.0 + packet.number) % 3), facing_right,
-                                         self.bird_species, reboot=is_reboot)
+        sprite = self._bird_sprite(is_ack, int((self.elapsed * 11.0 + packet.number) % 3), facing_right,
+                                   reboot=is_reboot)
         angle = -math.degrees(math.atan2(dy - sy, abs(dx - sx) + 1e-6)) * 0.35
         angle = max(-22.0, min(22.0, angle if facing_right else -angle))
         rotated = pygame.transform.rotozoom(sprite, angle, 1.0)
@@ -2116,11 +2065,6 @@ class NetworkGameUI:
         else:
             tag = self._pigeon_tag(packet.number, is_ack, self.plan_colour_for(packet))
         surface.blit(tag, tag.get_rect(midbottom=(int(px), int(py) - 16)))
-        if self.elapsed < self.love_until:
-            beat = 1 + 0.25 * abs(math.sin(self.elapsed * 6 + packet.number))
-            draw_heart(surface, HEART_PINK, (px, py - 42), 7 * beat)
-            if random.random() < 0.04:
-                self._spawn_heart(px, py - 26)
 
     def _pigeon_tag(self, number: int, is_ack: bool, plan_col, reboot: bool = False) -> pygame.Surface:
         """Number tag flown above each pigeon: '#7' (white, edged in its route's colour)
@@ -2211,8 +2155,7 @@ class NetworkGameUI:
                 x, y = sx + (tx - sx) * k, sy + (ty - sy) * k - math.sin(k * math.pi) * 40
                 for src_n, dst_n, t, is_ack, num in p["prey"]:
                     qx, qy = self._lerp_nodes(src_n, dst_n, t, vp)
-                    pig = self.sprites.get_pigeon(is_ack, int((self.elapsed * 11.0 + num) % 3), qx <= self.node_pos(dst_n, vp)[0],
-                                                  self.bird_species)
+                    pig = self._bird_sprite(is_ack, int((self.elapsed * 11.0 + num) % 3), qx <= self.node_pos(dst_n, vp)[0])
                     surface.blit(pig, pig.get_rect(center=(int(qx), int(qy) - 2)))
                 self._blit_cat(surface, x, y, 1.0, self.elapsed * 8)
             elif age < 0.55:
