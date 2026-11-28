@@ -63,7 +63,7 @@ class PacketStatus:
 class Simulation:
     def __init__(self, graph: Graph, source: Node, dest: Node, num_packets: int, *,
                  crash_chance: float = 0.0,
-                 reboot_chances: tuple[float, ...] = (0.5, 0.75, 0.9, 1.0),
+                 reboot_chances: tuple[float, ...] = (0.75, 0.9, 1.0),
                  ack_timeout: int = 30,
                  cat_stay: tuple[int, int] = (2, 3),
                  cat_appetite: int = 1):
@@ -176,7 +176,7 @@ class Simulation:
             status = self.packets[number]
             status.times_sent += 1
             status.last_sent = self.tick
-            self.source.receive(packet)
+            self.source.outbox.append(packet)  # You don't process: pigeons leave next tick
         return len(numbers)
 
     def reroute(self, old: list[Node], new: list[Node], *, is_ack: bool) -> int:
@@ -254,7 +254,10 @@ class Simulation:
                     self._lose(packet)
                     continue
                 self.trips[packet].hop += 1
-                node.receive(packet)
+                if node is self.source:
+                    self._finished_processing(node, packet)  # acks land home instantly
+                else:
+                    node.receive(packet)
             if edge.has_cat:
                 edge.cat_ticks -= 1
                 if not edge.has_cat:

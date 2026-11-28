@@ -44,7 +44,6 @@ EDGE_ROUTE = (82, 238, 252)
 EDGE_CAT_GLOW = (255, 112, 84)
 
 PIGEON_FLIGHT_SECONDS = 0.45   # flight animation after each step
-AUTO_STEP_SECONDS = 0.6        # time between ticks while auto-play is on
 CAT_LEAP_SECONDS = 0.35        # cat jumping onto / off a line
 POUNCE_SECONDS = 0.8           # cat leaping at a pigeon and back
 POPUP_SECONDS = 1.3
@@ -241,7 +240,6 @@ class NetworkGameUI:
         self.mouse = (0, 0)
         self.over = False
         self.won_at = 0.0
-        self.auto_play = False
         self.since_step = PIGEON_FLIGHT_SECONDS
         self.level_started = self.elapsed
         # animation state
@@ -261,8 +259,7 @@ class NetworkGameUI:
         self._same_way_btn_rect: pygame.Rect | None = None
         self._cancel_btn_rect: pygame.Rect | None = None
         self.status_message = (
-            f"Draw a round trip: click people from {self.level.source.name} out to "
-            f"{self.level.dest.name}, then back home."
+            f"Click {self.level.dest.name} for the quickest route, or click people first to go via them."
         )
         self._compute_bounds()
 
@@ -329,12 +326,31 @@ class NetworkGameUI:
     def active_path(self) -> list[Node]:
         return self.ack_draw_route if self.drawing_back else self.route
 
+    def goal(self) -> Node:
+        """Where the leg being drawn finishes: HQ going out, You on the way back."""
+        return self.level.source if self.drawing_back else self.level.dest
+
     def valid_next_nodes(self) -> set[Node]:
-        path = self.active_path()
-        goal = self.level.source if self.drawing_back else self.level.dest
-        if self.over or not path or path[-1] is goal:
+        """While a route is being drawn, its finish line pulses."""
+        if self.over or (not self.drawing_back and len(self.route) == 1):
             return set()
-        return {n for n in path[-1].neighbours() if n not in path}
+        return {self.goal()}
+
+    def _waypoint_path(self, path: list[Node], node: Node) -> list[Node] | None:
+        """Shortest way from the end of `path` to `node` without doubling back over
+        people already on it (or passing through the finish unless it's the target)."""
+        avoid = set(path[:-1])
+        if node is not self.goal():
+            avoid.add(self.goal())
+        return self._bfs(path[-1], {node}, avoid, set())
+
+    def preview_path(self) -> list[Node] | None:
+        """The bit that would be added if you clicked the person under the mouse."""
+        node = self.hovered_node
+        path = self.active_path()
+        if node is None or self.over or self.drag is not None or node in path:
+            return None
+        return self._waypoint_path(path, node)
 
     def route_edges(self) -> set[Edge]:
         path = self.draft_out()
@@ -348,41 +364,31 @@ class NetworkGameUI:
         else:
             self._click_out(node)
 
-    @staticmethod
-    def _extend(path: list[Node], node: Node, stop: Node) -> list[Node] | None:
-        """Extend `path` to `node`: from the end if adjacent, else branch off the latest
-        adjacent person. Returns None if nobody on the path is next to `node`."""
-        for i in range(len(path) - 1, -1, -1):
-            if path[i] is not stop and path[i].edge_to(node) is not None:
-                return path[: i + 1] + [node]
-        return None
-
     def _click_out(self, node: Node) -> None:
         if node in self.route:
             idx = self.route.index(node)
             if idx == len(self.route) - 1 and idx > 0:
                 self.route.pop()
-                self.status_message = f"Stepped back from {node.name}."
             else:
                 self.route = self.route[: idx + 1]
-                self.status_message = f"Trimmed route back to {node.name}."
+            self.status_message = f"Route trimmed back to {self.route[-1].name}."
             return
-        new = self._extend(self.route, node, self.level.dest)
-        if new is None:
-            self.status_message = f"{node.name} isn't next to your route. Pick a glowing person."
+        sub_path = self._waypoint_path(self.route, node)
+        if sub_path is None:
+            self.status_message = f"Can't reach {node.name} from here without doubling back."
             return
-        self.route = new
+        self.route += sub_path[1:]
         self.sfx.play("click")
         if node is self.level.dest:
             self.drawing_back = True
             self.ack_draw_route = [self.level.dest]
             self.sfx.play("save")
             self.status_message = (
-                f"Now the way back for acks: click from {self.level.dest.name} to "
-                f"{self.level.source.name}, or click {self.level.dest.name} again for the same way back."
+                f"Way back for the acks: click {self.level.dest.name} again to come back the same way, "
+                f"or click people to choose a different way home."
             )
         else:
-            self.status_message = f"Added {node.name}. Keep going to {self.level.dest.name}."
+            self.status_message = f"Route goes via {node.name}. Click more stops, or {self.level.dest.name} to finish."
 
     def _click_back(self, node: Node) -> None:
         path = self.ack_draw_route
@@ -394,16 +400,16 @@ class NetworkGameUI:
             self.ack_draw_route = path[: path.index(node) + 1]
             self.status_message = f"Way back trimmed to {node.name}."
             return
-        new = self._extend(path, node, self.level.source)
-        if new is None:
-            self.status_message = f"{node.name} isn't next to the way back. Pick a glowing person."
+        sub_path = self._waypoint_path(path, node)
+        if sub_path is None:
+            self.status_message = f"Can't reach {node.name} on the way back without doubling back."
             return
-        self.ack_draw_route = new
+        self.ack_draw_route = path + sub_path[1:]
         self.sfx.play("click")
         if node is self.level.source:
-            self._finish_round_trip(new)
+            self._finish_round_trip(self.ack_draw_route)
         else:
-            self.status_message = f"Way back via {node.name}. Keep going to {self.level.source.name}."
+            self.status_message = f"Acks come home via {node.name}. Click {self.level.source.name} to finish."
 
     def _finish_round_trip(self, back: list[Node] | None) -> None:
         out = self.draft_out()
@@ -467,15 +473,16 @@ class NetworkGameUI:
         rows = []
         for i, plan in enumerate(self.plans[:MAX_PLAN_ROWS]):
             row = pygame.Rect(x, y + i * PLAN_ROW_H, w, PLAN_ROW_H - 6)
-            by = row.y + 6
+            by = row.y + 4
             rows.append((plan, {
                 "row": row,
-                "minus": pygame.Rect(row.right - 112, by, 24, 24),
-                "count": pygame.Rect(row.right - 88, by, 34, 24),
-                "plus": pygame.Rect(row.right - 54, by, 24, 24),
-                "remove": pygame.Rect(row.right - 28, by, 24, 24),
-                "back": pygame.Rect(row.x + 10, row.y + 38, row.w - 16, 17),
-                "warn": pygame.Rect(row.x + 76, row.y + 5, 104, 20),  # only live when a cat's on it
+                "minus": pygame.Rect(row.right - 112, by, 24, 20),
+                "count": pygame.Rect(row.right - 88, by, 34, 20),
+                "plus": pygame.Rect(row.right - 54, by, 24, 20),
+                "remove": pygame.Rect(row.right - 28, by, 24, 20),
+                "split": pygame.Rect(row.right - 160, by, 44, 20),
+                "back": pygame.Rect(row.x + 10, row.y + 40, row.w - 16, 16),
+                "warn": pygame.Rect(row.x + 76, row.y + 5, 56, 18),  # shown when a cat's on it
             }))
         return rows
 
@@ -517,25 +524,6 @@ class NetworkGameUI:
 
     def _cat_edges(self) -> set[Edge]:
         return {e for e in self.level.graph.edges if e.has_cat}
-
-    def _detour(self, path: list[Node], edge: Edge) -> list[Node] | None:
-        """`path` with the `edge` hop replaced by the shortest way round it, rejoining
-        the path as soon as possible (avoiding other cats too if it can). If there's no
-        way round from just before the cat, back up and branch off earlier."""
-        for i in range(len(path) - 1):
-            if path[i].edge_to(path[i + 1]) is edge:
-                break
-        else:
-            return None
-        suffix = set(path[i + 1:])
-        for avoid in (self._cat_edges() | {edge}, {edge}):
-            for start in range(i, -1, -1):
-                prefix = path[: start + 1]
-                sub = self._bfs(path[start], suffix, set(prefix[:-1]), avoid)
-                if sub:
-                    k = path.index(sub[-1])
-                    return prefix + sub[1:] + path[k + 1:]
-        return None
 
     def _splice(self, path: list[Node], i: int, via: Node) -> list[Node] | None:
         """Bend hop i of `path` so it goes through `via`, rejoining the path ASAP."""
@@ -584,37 +572,6 @@ class NetworkGameUI:
         hops = list(zip(plan.nodes, plan.nodes[1:])) + list(zip(plan.back_nodes, plan.back_nodes[1:]))
         return {a.edge_to(b) for a, b in hops} & cats
 
-    def detour_plan(self, plan: RoutePlan, edges: set[Edge] | None = None) -> bool:
-        """Route `plan` (both legs) around the given cat lines (default: all its cats)."""
-        changed = False
-        for edge in edges if edges is not None else self._plan_cat_edges(plan):
-            for leg in ("out", "back"):
-                if leg == "back" and plan.ack_route is None:
-                    continue  # follows the out leg automatically
-                path = plan.nodes if leg == "out" else plan.back_nodes
-                new = self._detour(path, edge)
-                if new is not None and new != path:
-                    self._apply_route_change(plan, leg, new)
-                    changed = True
-        return changed
-
-    def detour_around(self, edge: Edge) -> None:
-        """Clicked a cat: every route through its line bends around it."""
-        users = [p for p in self.plans if edge in self._plan_cat_edges(p) or
-                 any(a.edge_to(b) is edge for a, b in zip(p.nodes, p.nodes[1:]))]
-        if not users:
-            self.status_message = "None of your routes use that line. The cat is just sunbathing."
-            return
-        done = [i + 1 for i, p in enumerate(self.plans) if p in users and self.detour_plan(p, {edge})]
-        if done:
-            self._popup("DETOUR!", ACCENT_GREEN, ("cat", edge))
-            self.status_message = (
-                f"Route{'s' if len(done) > 1 else ''} {', '.join(map(str, done))} now go{'' if len(done) > 1 else 'es'} "
-                "around the cat. Pigeons that hadn't reached it yet follow the detour."
-            )
-        else:
-            self.status_message = "There's no way around that cat. Wait it out, or draw a different route."
-
     def _lane_segments(self, vp: pygame.Rect) -> list[tuple]:
         """Every drawn route lane: (plan, leg, hop index, p0, p1). Shared by draw + hit test."""
         segs = []
@@ -642,7 +599,7 @@ class NetworkGameUI:
         return segs
 
     def _lane_at(self, pos: tuple[int, int], vp: pygame.Rect) -> tuple | None:
-        best, best_d = None, 9.0
+        best, best_d = None, 12.0
         for plan, leg, i, p0, p1 in self._lane_segments(vp):
             if math.dist(pos, p0) < 34 or math.dist(pos, p1) < 34:
                 continue  # near a person: that's a person click
@@ -669,7 +626,7 @@ class NetworkGameUI:
         if self.over:
             return
         if not self.plans:
-            self.status_message = "Draw a round trip first: click a glowing person next to You."
+            self.status_message = "Draw a route first: click HQ (or anyone you want to go via) on the map."
             return
         total = used = 0
         if self.selected_packets:
@@ -697,11 +654,26 @@ class NetworkGameUI:
                         ("node", self.level.source))
             self.status_message = (
                 f"{total} pigeon{'s' if total != 1 else ''} queued on {used} "
-                f"route{'s' if used != 1 else ''}. Step (Enter) or Play (P) to fly."
+                f"route{'s' if used != 1 else ''}. Step (Enter) to fly."
             )
 
     def change_plan_count(self, plan: RoutePlan, delta: int) -> None:
         plan.count = max(1, min(self.level.num_packets, plan.count + delta))
+
+    def split_plan(self, plan: RoutePlan) -> None:
+        """Copy a route and share its pigeons with the copy, ready to drag somewhere else."""
+        colour = ROUTE_COLOURS[self.next_colour % len(ROUTE_COLOURS)]
+        self.next_colour += 1
+        twin = RoutePlan(list(plan.nodes), max(1, plan.count // 2), colour,
+                         None if plan.ack_route is None else list(plan.ack_route))
+        plan.count = max(1, plan.count - twin.count)
+        self.plans.insert(self.plans.index(plan) + 1, twin)
+        self.selected_plan = twin
+        self.sfx.play("save")
+        self.status_message = (
+            f"Split! Route {self.plans.index(twin) + 1} is a copy. Drag its line onto someone "
+            "to send it a different way."
+        )
 
     def remove_plan(self, plan: RoutePlan) -> None:
         if self.editing_plan is plan:
@@ -758,7 +730,7 @@ class NetworkGameUI:
             self.sfx.play("meow")
             on_routes = [i + 1 for i, p in enumerate(self.plans) if self._plan_cat_edges(p) & set(self.sim.new_cats)]
             if on_routes:
-                events.append(f"a cat landed on Route {', '.join(map(str, on_routes))}! Click the cat to detour")
+                events.append(f"a cat landed on Route {', '.join(map(str, on_routes))}!")
             else:
                 names = ", ".join(f"{e.node_a.name}-{e.node_b.name}" for e in self.sim.new_cats)
                 events.append(f"cat spotted on {names}")
@@ -795,7 +767,6 @@ class NetworkGameUI:
 
         if self.sim.won:
             self.over = True
-            self.auto_play = False
             self.won_at = self.elapsed
             self.confetti = []
             self.sfx.play("win")
@@ -816,7 +787,6 @@ class NetworkGameUI:
             ("help", 40, "?", True, ACCENT_BLUE),
             ("restart", 82, "Restart", True, ACCENT_BLUE),
             ("sound", 80, "Muted" if self.sfx.muted else "Sound", self.sfx.enabled, ACCENT_BLUE),
-            ("play", 76, "Pause" if self.auto_play else "Play", live, ACCENT_CYAN),
             ("step", 70, "Step", live, ACCENT_CYAN),
             ("send", 150, send_label, planned > 0 and live, ACCENT_GREEN),
         ):
@@ -871,6 +841,9 @@ class NetworkGameUI:
                 self.status_message = f"Can't bend Route {self.plans.index(plan) + 1} through {node.name}."
                 self.sfx.play("fail")
                 return
+            if new == self._leg_path(plan, leg):
+                self.status_message = f"Route {self.plans.index(plan) + 1} already goes via {node.name}."
+                return
             moved = self._apply_route_change(plan, leg, new)
             self.selected_plan = plan
             self._popup("REROUTED!", plan.colour, ("node", node))
@@ -897,12 +870,8 @@ class NetworkGameUI:
                 if r["remove"].collidepoint(event.pos):
                     self.remove_plan(plan)
                     return
-                if r["warn"].collidepoint(event.pos) and self._plan_cat_edges(plan):
-                    if self.detour_plan(plan):
-                        self.sfx.play("save")
-                        self.status_message = f"Route {self.plans.index(plan) + 1} detoured around the cat."
-                    else:
-                        self.status_message = "No way around that cat for this route. Wait it out?"
+                if r["split"].collidepoint(event.pos):
+                    self.split_plan(plan)
                     return
                 if r["back"].collidepoint(event.pos):
                     self.edit_way_back(plan)
@@ -918,10 +887,6 @@ class NetworkGameUI:
                     self.reboot(self._reboot_target)
                 return
             if self._handle_packet_chip_click(event.pos, inspector):
-                return
-            cat = self._cat_at(event.pos, viewport)
-            if cat is not None:
-                self.detour_around(cat)
                 return
             node, edge = self.hit_test(event.pos, viewport)
             drawing = self.drawing_back or len(self.route) > 1
@@ -974,8 +939,6 @@ class NetworkGameUI:
                 self.send_all()
             elif key in (pygame.K_RETURN, pygame.K_RIGHT):
                 self.step()
-            elif key == pygame.K_p:
-                self.auto_play = not self.auto_play
             elif key == pygame.K_BACKSPACE:
                 self.undo()
             elif key == pygame.K_b:  # undocumented alias: reboot whoever you're hovering
@@ -988,8 +951,6 @@ class NetworkGameUI:
             self.send_all()
         elif key == "step":
             self.step()
-        elif key == "play":
-            self.auto_play = not self.auto_play
         elif key == "sound":
             muted = self.sfx.toggle_mute()
             self.status_message = "Sound off." if muted else "Sound on."
@@ -1058,8 +1019,6 @@ class NetworkGameUI:
         self.elapsed += dt
         self.since_step += dt
         self.shake = max(0.0, self.shake - dt * 30)
-        if self.auto_play and not self.over and not self.show_help and self.since_step >= AUTO_STEP_SECONDS:
-            self.step()
         now = self.elapsed
         self.popups = [p for p in self.popups if now - p["start"] < p["dur"]]
         self.particles = [p for p in self.particles if now - p["start"] < p["life"]]
@@ -1127,7 +1086,7 @@ class NetworkGameUI:
         surface.blit(self.font_small.render(self.status_message, True, ACCENT_CYAN), (rect.x + 16, rect.y + 36))
         surface.set_clip(old_clip)
 
-        for key in ("send", "step", "play", "sound", "restart", "help"):
+        for key in ("send", "step", "sound", "restart", "help"):
             btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
 
     def _draw_viewport(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
@@ -1148,6 +1107,7 @@ class NetworkGameUI:
             self._draw_edge(surface, vp, edge, edge in route_edges)
         self._draw_plan_lanes(surface, vp)
         self._draw_drag(surface, vp, under=True)
+        self._draw_preview(surface, vp)
         if self.drawing_back:
             self._draw_back_draft(surface, vp)
         for edge in self.level.graph.edges:
@@ -1300,15 +1260,26 @@ class NetworkGameUI:
                 nx, ny = self.node_pos(node, vp)
                 self._draw_bubble(surface, nx, ny - 78, f"Can't route via {node.name}", vp)
 
+    def _draw_preview(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
+        """Ghost of the path you'd add by clicking the person under the mouse."""
+        sub_path = self.preview_path()
+        if not sub_path:
+            return
+        colour = BACK_COLOUR if self.drawing_back else EDGE_ROUTE
+        for a, b in zip(sub_path, sub_path[1:]):
+            p0, p1 = self.node_pos(a, vp), self.node_pos(b, vp)
+            pygame.draw.line(surface, OUTLINE, p0, p1, 8)
+            draw_dashed_line(surface, colour, p0, p1, 4, dash=12, gap=7, offset=self.elapsed * 45)
+
     def _draw_cursor_tip(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
         if self.drag is not None or self.over or not vp.collidepoint(self.mouse):
             return
         mx, my = self.mouse
         if self.hover_cat is not None:
-            users = any(self.hover_cat in self._plan_cat_edges(p) for p in self.plans)
-            tip = "Click: detour your routes around me" if users else "Just a cat. Mind your pigeons."
+            n = self.hover_cat.cat_ticks
+            tip = f"Cat! Snatches a pigeon a tick for {n} more tick{'s' if n != 1 else ''}"
         elif self.hover_lane is not None:
-            tip = f"Drag Route {self.plans.index(self.hover_lane[0]) + 1} onto someone to reroute"
+            tip = f"Drag Route {self.plans.index(self.hover_lane[0]) + 1} onto someone to send it that way"
         else:
             return
         txt = self.font_small.render(tip, True, OUTLINE)
@@ -1712,19 +1683,13 @@ class NetworkGameUI:
     def _draw_hints(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
         if self.over:
             return
-        # Fresh cats sitting on one of your routes: tell the player they can click them
-        used = set().union(*(self._plan_cat_edges(p) for p in self.plans)) if self.plans else set()
-        for edge, rec in self.cats.items():
-            if edge in used and self.elapsed - rec["arrive"] < 4.0 and self.drag is None:
-                sx, sy = self._cat_seat(edge, vp)
-                self._draw_bubble(surface, sx, sy - 44, "Click me to detour!", vp)
         if self.drawing_back and len(self.ack_draw_route) == 1:
             x, y = self.node_pos(self.level.dest, vp)
             self._draw_bubble(surface, x - 10, y - 80,
-                              "Click me again: acks come back the same way\nor click a green-glowing person for a new way home", vp)
+                              "Click me again: acks come back the same way\nor click people to pick a different way home", vp)
         elif not self.plans and len(self.route) == 1 and not self.drawing_back:
             x, y = self.node_pos(self.level.source, vp)
-            self._draw_bubble(surface, x + 10, y - 82, "Click a glowing person\nto start a route!", vp)
+            self._draw_bubble(surface, x + 10, y - 82, "Click HQ for the quickest route,\nor click people to go via them", vp)
         elif self.plans and self.sim.tick == 0 and not any(s.times_sent for s in self.sim.packets.values()):
             x, y = self.node_pos(self.level.source, vp)
             self._draw_bubble(surface, x + 10, y - 82, "Press Space to send,\nthen Enter to step!", vp)
@@ -1775,33 +1740,32 @@ class NetworkGameUI:
                              width=3 if focused else 2, border_radius=8)
             pygame.draw.rect(surface, plan.colour, (row.x, row.y, 6, row.h), border_radius=3)
             title = self.font_heading.render(f"Route {i + 1}", True, plan.colour)
-            surface.blit(title, (row.x + 12, row.y + 6))
+            surface.blit(title, (row.x + 12, row.y + 4))
             if self._plan_cat_edges(plan):
                 warn = r["warn"]
                 pulse = 0.5 + 0.5 * math.sin(self.elapsed * 6)
-                fill = lerp_colour(ACCENT_RED, (255, 160, 150), pulse if not warn.collidepoint(mouse) else 1.0)
-                pygame.draw.rect(surface, fill, warn, border_radius=6)
+                pygame.draw.rect(surface, lerp_colour(ACCENT_RED, (255, 160, 150), pulse), warn, border_radius=6)
                 pygame.draw.rect(surface, OUTLINE, warn, width=2, border_radius=6)
-                t = self.font_badge.render("⚠ CAT · detour", True, OUTLINE)
+                t = self.font_badge.render("⚠ CAT", True, OUTLINE)
                 surface.blit(t, t.get_rect(center=warn.center))
             else:
                 surface.blit(self.font_small.render(f"{plan.sent} sent", True, TEXT_DIM),
-                             (row.x + 18 + title.get_width(), row.y + 9))
+                             (row.x + 18 + title.get_width(), row.y + 7))
             old_clip = surface.get_clip()
             surface.set_clip(pygame.Rect(row.x + 10, row.y, row.w - 16, row.h))
-            surface.blit(self.font_small.render("→ " + plan.label, True, TEXT_MUTED), (row.x + 12, row.y + 22))
+            surface.blit(self.font_small.render("→ " + plan.label, True, TEXT_MUTED), (row.x + 12, row.y + 25))
             back = r["back"]
             hover = back.collidepoint(mouse)
             back_txt = "← " + plan.back_label + ("   (click to change)" if hover else "")
             col = BACK_COLOUR if (hover or editing) else (plan.colour if plan.ack_route else TEXT_DIM)
-            surface.blit(self.font_small.render(back_txt, True, col), (row.x + 12, row.y + 39))
+            surface.blit(self.font_small.render(back_txt, True, col), (row.x + 12, row.y + 41))
             surface.set_clip(old_clip)
-            for key, text in (("minus", "-"), ("plus", "+"), ("remove", "x")):
+            for key, text in (("split", "Split"), ("minus", "-"), ("plus", "+"), ("remove", "x")):
                 b = r[key]
                 accent = ACCENT_RED if key == "remove" else plan.colour
                 pygame.draw.rect(surface, (42, 60, 88) if b.collidepoint(mouse) else (26, 40, 62), b, border_radius=5)
                 pygame.draw.rect(surface, accent, b, width=2, border_radius=5)
-                t = self.font_heading.render(text, True, TEXT_PRIMARY)
+                t = (self.font_badge if key == "split" else self.font_heading).render(text, True, TEXT_PRIMARY)
                 surface.blit(t, t.get_rect(center=b.center))
             count = self.font_heading.render(str(plan.count), True, TEXT_PRIMARY)
             surface.blit(count, count.get_rect(center=r["count"].center))
@@ -1809,7 +1773,7 @@ class NetworkGameUI:
         if rows:
             y = rows[-1][1]["row"].bottom + 6
         else:
-            y = self._draw_wrapped_text(surface, "No routes yet. Click a glowing person next to You on the map.",
+            y = self._draw_wrapped_text(surface, "No routes yet. Click HQ on the map for the quickest route, or click people to go via them.",
                                         self.font_small, TEXT_MUTED, x, y + 2, w) + 4
         if len(self.plans) > MAX_PLAN_ROWS:
             surface.blit(self.font_small.render(f"+{len(self.plans) - MAX_PLAN_ROWS} more (remove some to edit)",
@@ -1830,8 +1794,8 @@ class NetworkGameUI:
             pygame.draw.line(surface, PANEL_BORDER, (x, footer_y - 8), (rect.right - 16, footer_y - 8), 2)
             for i, line in enumerate((
                 "Click people: draw  ·  Drag a route: reroute",
-                "Click a cat: detour  ·  Right-click: reboot",
-                "Space send · Enter step · P play · H help",
+                "Split: copy a route  ·  Right-click: reboot",
+                "Space send  ·  Enter step  ·  H help",
             )):
                 surface.blit(self.font_small.render(line, True, TEXT_DIM), (x, footer_y + i * 18))
 
@@ -1864,12 +1828,13 @@ class NetworkGameUI:
                 b.draw(surface, self.font_body, b.rect.collidepoint(mouse))
             self._same_way_btn_rect, self._cancel_btn_rect = same.rect, cancel.rect
             y += 38
-            hint = f"Or click green-glowing people from {self.level.dest.name} home to {self.level.source.name}."
+            hint = (f"Or click people to bring the acks home a different way; "
+                    f"click {self.level.source.name} to finish.")
         elif len(self.route) > 1:
-            hint = f"Reach {self.level.dest.name}, then draw the way back for the acks."
+            hint = f"Click more stops, or {self.level.dest.name} to head back. Backspace undoes."
         else:
-            hint = (f"Click glowing people from {self.level.source.name} out to {self.level.dest.name}, "
-                    "then back again. Each round trip becomes a route.")
+            hint = (f"Click anyone: the route finds its own way there. Click {self.level.dest.name} "
+                    "to finish the trip out, then choose the way back.")
         y = self._draw_wrapped_text(surface, hint, self.font_small, TEXT_DIM, x, y, w)
         return y + 8
 
@@ -2043,15 +2008,16 @@ class NetworkGameUI:
         surface.blit(sub, sub.get_rect(centerx=w // 2, top=card.y + 84))
 
         steps = [
-            (ACCENT_CYAN, "Draw round trips",
-             "Click people from You out to HQ, then back home. Click HQ twice to come back the same way."),
+            (ACCENT_CYAN, "Draw routes",
+             "Click HQ for the quickest route, or click people first to go via them. Click HQ twice "
+             "to bring acks back the same way."),
             (ACCENT_GREEN, "Send & step",
-             "Set pigeons per route with +/-, press Space to send, Enter to step time (P plays)."),
+             "Set pigeons per route with +/-, press Space to send, Enter (or Step) to move time on a tick."),
             (ACCENT_AMBER, "Every pigeon needs an ACK",
              "A pigeon only counts once its ack makes it home. Lost one? Click its chip and send it again."),
             (EDGE_CAT_GLOW, "Dodge the cats",
-             "Cats sit on lines and snatch a pigeon a tick. Click a cat to detour around it, "
-             "or drag any route's line onto a person to reroute just that bit."),
+             "Cats sit on lines and snatch a pigeon a tick. Drag a route's line onto someone to bend "
+             "it round them, or Split a route to spread your pigeons."),
             (ACCENT_RED, "People crash... silently",
              "Crashed people just look stuck buffering. Right-click to reboot (a healthy one gets knocked out!)."),
             (ACCENT_BLUE, "Beat par",
@@ -2068,7 +2034,7 @@ class NetworkGameUI:
             self._draw_wrapped_text(surface, body, self.font_body, TEXT_MUTED, card.x + 92, y + 26, card.w - 130)
             y += 66
         k = self.font_body.render(
-            "Space send  ·  Enter step  ·  P auto-play  ·  Backspace undo  ·  Right-click reboot / cancel  ·  M mute  ·  H help",
+            "Space send  ·  Enter step  ·  Backspace undo  ·  Right-click reboot / cancel  ·  M mute  ·  H help",
             True, TEXT_DIM)
         surface.blit(k, k.get_rect(centerx=w // 2, bottom=card.bottom - 40))
         go = self.font_title.render("Click anywhere to play", True, ACCENT_AMBER)
