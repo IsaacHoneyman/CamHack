@@ -103,6 +103,21 @@ BUTTON_TIPS = {
     "delete": ("Delete route  (Delete or X)", "Removes this route. Pigeons already flying on it carry on."),
 }
 ROUTE_POPUP_KEYS = ("route_minus", "route_plus", "route_send", "delete")
+# Level 1's one-off "mini tutorial" on a second route (the first time it's played on this PC),
+# shown once the first route is saved: (key, title, text, button label or None, what to point at).
+ROUTE_TIPS = [
+    ("routes", "You can have two routes",
+     "This counter shows routes used / allowed: {used} of {limit}. Room for one more!", "Next  ▸", "stat"),
+    ("draw", "Make a second route",
+     "Click {suggest}, then {hq} - and {hq} again to bring the ACKs back the same way.", None, "suggest"),
+    ("send", "Use both routes",
+     "Press Send: pigeons fly down both routes at once.", None, "send"),
+    ("delete", "Delete a route",
+     "Click a route's line to open its card, then press ✕ Delete.", None, "delete"),
+    ("redraw", "Make a new one",
+     "Draw a new route. Slipped? ↶ Undo takes back the last stop, ✕ Cancel drops the route.", None, "redraw"),
+]
+ARROW_SCALE = 1.6  # size of the bouncing pointer arrows (tutorial + tips)
 SETTINGS_KEYS = ("set_mute", "set_vol_minus", "set_vol_plus", "set_restart", "set_menu", "set_debug")
 ASLEEP_COL = (150, 124, 236)   # crashed people: asleep
 
@@ -314,6 +329,8 @@ class NetworkGameUI:
         self.drag: dict | None = None            # dragging a route line to reroute it
         self.reboot_mode = False                 # armed by R: next person clicked gets rebooted
         self.wake_choice: tuple | None = None    # (sleeper, options): picking which route to wake them by
+        self.route_tips: dict | None = None      # Level 1's step-by-step second-route tips: {"i", "at", "next", "sent"}
+        self._stat_rects: dict[str, pygame.Rect] = {}
         self._wake_card: pygame.Rect | None = None
         self._wake_hover: int | None = None
         self.halt_mode = False                   # armed by H: next person clicked holds for a step
@@ -683,8 +700,154 @@ class NetworkGameUI:
                 f"Route {len(self.plans)} ready ({len(self.plans)}/{self.level.route_limit} routes). "
                 "Send (Space), then Step (Enter)."
             )
+            self._start_route_tips()
         self.sfx.play("save")
         self._reset_draft()
+
+    def _start_route_tips(self) -> None:
+        """Level 1, every time until it's been beaten on this PC: once the first route exists,
+        walk through a second route one short popup at a time (see ROUTE_TIPS)."""
+        if (self.route_tips is None and self.level.key == "park" and len(self.plans) == 1
+                and self.level.route_limit > 1 and "park" not in self.records.levels):
+            self.route_tips = {"i": 0, "at": self.elapsed, "next": False, "sent": self._sends()}
+
+    def _sends(self) -> int:
+        return sum(st.times_sent for st in self.sim.packets.values())
+
+    def _tip_goto(self, i: int) -> None:
+        if i >= len(ROUTE_TIPS):
+            self.route_tips = None
+            return
+        if i != self.route_tips["i"]:
+            self.sfx.play("save")
+        self.route_tips.update(i=i, at=self.elapsed, next=False, sent=self._sends())
+
+    def _update_route_tips(self) -> None:
+        """Move the tips along as the player does each thing (or presses Next)."""
+        t = self.route_tips
+        if t is None or self.over:
+            return
+        key = ROUTE_TIPS[t["i"]][0]
+        two = len(self.plans) >= 2
+        if key == "routes":
+            if two:
+                self._tip_goto(2)
+            elif t["next"]:
+                self._tip_goto(1)
+        elif key == "draw":
+            if two:
+                self._tip_goto(2)
+        elif key == "send":
+            if self._sends() > t["sent"]:
+                self._tip_goto(3)
+        elif key == "delete":
+            if len(self.plans) < 2:
+                self._tip_goto(4)
+        elif key == "redraw":
+            if two:
+                self._tip_goto(5)  # all done
+                self.status_message = "That's routes sorted: make, use, delete and redraw. Good luck!"
+
+    def _tip_suggest(self) -> Node | None:
+        """Someone to send a new route through: off every current route, nearest the middle."""
+        on = {n for p in self.plans for n in p.nodes}
+        free = [n for n in self.level.graph.nodes.values()
+                if n not in on and n is not self.level.source and not self._is_hq(n)]
+        return min(free, key=lambda n: abs(n.y - self.level.source.y), default=None)
+
+    def _tip_targets(self, btns: dict, vp: pygame.Rect) -> list[tuple]:
+        kind = ROUTE_TIPS[self.route_tips["i"]][4]
+        if kind == "stat" and "ROUTES" in self._stat_rects:
+            return [("rect", self._stat_rects["ROUTES"])]
+        if kind == "suggest" and self._tip_suggest() is not None:
+            return [("node", self._tip_suggest())]
+        if kind == "redraw":  # who to click, then (while drawing) Undo / Cancel
+            if self.drawing_back or len(self.route) > 1:
+                return [("button", k) for k in ("draw_undo", "draw_cancel") if k in btns]
+            return [("node", self._tip_suggest())] if self._tip_suggest() is not None else []
+        if kind == "send":
+            return [("button", "send")]
+        if kind == "delete" and "delete" in btns:  # the route's card is open: its Delete button
+            return [("button", "delete")]
+        if kind == "delete" and self.plans:  # else the newest route's line
+            segs = [sg for sg in self._lane_segments(vp) if sg[0] is self.plans[-1] and sg[1] == "out"]
+            if segs:
+                _, _, _, p0, p1 = segs[len(segs) // 2]
+                return [("point", ((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2))]
+        return []
+
+    def _tip_card(self, vp: pygame.Rect) -> tuple[pygame.Rect, list[str]]:
+        """The current tip's card (placed clear of people) and its body text, wrapped."""
+        i = self.route_tips["i"]
+        _, _, text, label, _ = ROUTE_TIPS[i]
+        sug = self._tip_suggest()
+        text = text.format(limit=self.level.route_limit, used=len(self.plans), hq=self.level.dest.name,
+                           suggest=sug.name if sug else "someone else")
+        w = min(560, vp.w - 40)
+        lines, line = [], ""
+        for word in text.split(" "):
+            cand = f"{line} {word}".strip()
+            if self.font_tut_body.size(cand)[0] <= w - 40:
+                line = cand
+            else:
+                lines.append(line)
+                line = word
+        lines.append(line)
+        h = 18 + 18 + 32 + len(lines) * (self.font_tut_body.get_linesize() + 2) + 58
+        return self._hint_card_rect(vp, w, h), lines
+
+    def _draw_route_tips(self, surface: pygame.Surface, vp: pygame.Rect, btns: dict, mouse_pos) -> None:
+        if self.route_tips is None or self.over or "tip_skip" not in btns:
+            return
+        for target in self._tip_targets(btns, vp):
+            self._draw_tut_highlight(surface, vp, btns, target)
+        i = self.route_tips["i"]
+        _, title, _, label, _ = ROUTE_TIPS[i]
+        card, lines = self._tip_card(vp)
+        pop = ease_out_back(min(1.0, (self.elapsed - self.route_tips["at"]) / 0.35))
+        draw_cartoon_panel(surface, card, bg=PANEL_BG, radius=14, shadow_offset=5)
+        pygame.draw.rect(surface, ACCENT_GREEN, card, width=3, border_radius=14)
+        x, y = card.x + 20, card.y + 16
+        surface.blit(self.font_badge.render(f"TIP  ·  {i + 1}/{len(ROUTE_TIPS)}", True, ACCENT_GREEN), (x, y))
+        head = self.font_tut_title.render(title, True, TEXT_PRIMARY)
+        if pop < 1:
+            head = pygame.transform.rotozoom(head, 0, max(0.2, pop))
+        surface.blit(head, (x, y + 16))
+        ly = y + 52
+        for line in lines:
+            surface.blit(self.font_tut_body.render(line, True, TEXT_PRIMARY), (x, ly))
+            ly += self.font_tut_body.get_linesize() + 2
+        for key in ("tip_next", "tip_skip"):
+            if key in btns:
+                btns[key].draw(surface, self.font_body if key == "tip_skip" else self.font_title,
+                               btns[key].rect.collidepoint(mouse_pos))
+
+    def _hint_card_rect(self, vp: pygame.Rect, w: int = 680, h: int = 206) -> pygame.Rect:
+        """Where the tip card goes: of a handful of spots on the map, the one that covers no
+        people (whole bodies) and as little of the lines as possible. Cached per level."""
+        key = (vp.topleft, vp.size, id(self.level), w, h)
+        cached = getattr(self, "_hint_rect_cache", None)
+        if cached and cached[0] == key:
+            return cached[1].copy()
+        people = [pygame.Rect(0, 0, 110, 150) for _ in self.level.graph.nodes]
+        for r, node in zip(people, self.level.graph.nodes.values()):
+            x, y = self.node_pos(node, vp)
+            r.midbottom = (int(x), int(y) + 40)
+        lines = []
+        for e in self.level.graph.edges:
+            (ax, ay), (bx, by) = self.node_pos(e.node_a, vp), self.node_pos(e.node_b, vp)
+            lines += [(ax + (bx - ax) * t / 20, ay + (by - ay) * t / 20) for t in range(21)]
+        best = None
+        for fx in (0.5, 0.3, 0.7, 0.22, 0.78):
+            for fy in (0.88, 0.5, 0.15, 0.7, 0.32):
+                card = pygame.Rect(0, 0, w, h)
+                card.center = (int(vp.x + vp.w * fx), int(vp.y + vp.h * fy))
+                card.clamp_ip(vp.inflate(-36, -36))
+                cost = 1000 * sum(card.colliderect(r) for r in people) + sum(card.collidepoint(p) for p in lines)
+                if best is None or cost < best[0]:
+                    best = (cost, card)
+        self._hint_rect_cache = (key, best[1])
+        return best[1].copy()
 
     def _reset_draft(self) -> None:
         self.route = [self.level.source]
@@ -1241,6 +1404,14 @@ class NetworkGameUI:
             btns[key] = Button(pygame.Rect(x, y, w, 36), label, enabled, accent)
             x -= 8
         btns.update(self._route_popup(self.layout_rects(*size)[1]))
+        if self.route_tips is not None and not self.over:
+            card, _ = self._tip_card(self.layout_rects(*size)[1])
+            label = ROUTE_TIPS[self.route_tips["i"]][3]
+            if label:
+                btns["tip_next"] = Button(pygame.Rect(card.right - 20 - 130, card.bottom - 16 - 38, 130, 38),
+                                          label, True, ACCENT_GREEN)
+            btns["tip_skip"] = Button(pygame.Rect(card.x + 20, card.bottom - 16 - 30, 100, 30), "Skip tips",
+                                      True, PANEL_BORDER)
         btns.update(self._wake_buttons(self.layout_rects(*size)[1]))
         drawing = self.drawing_back or len(self.route) > 1
         if drawing and not self.over and (self.tutorial is None or self.tutorial.blocked("undo") is None):
@@ -1628,6 +1799,11 @@ class NetworkGameUI:
         elif key == "set_restart":
             self.settings_open = False
             self.reset_level()
+        elif key == "tip_next" and self.route_tips is not None:
+            self.route_tips["next"] = True
+            self._update_route_tips()
+        elif key == "tip_skip":
+            self.route_tips = None
         elif key == "set_debug":
             self.debug_mode = not self.debug_mode
         elif key == "set_menu":
@@ -1769,6 +1945,7 @@ class NetworkGameUI:
         self.since_step += dt
         if self.tutorial is not None and not self.over:
             self.tutorial.update()
+        self._update_route_tips()
         self.shake = max(0.0, self.shake - dt * 30)
         now = self.elapsed
         self.popups = [p for p in self.popups if now - p["start"] < p["dur"]]
@@ -1810,6 +1987,7 @@ class NetworkGameUI:
         self._tut_card_rect = None
         if self.tutorial is not None and not self.over:
             self._draw_tutorial(surface, viewport, btns)
+        self._draw_route_tips(surface, viewport, btns, mouse_pos)
         self._draw_error_toast(surface, viewport)
 
         if self.over:
@@ -1928,6 +2106,7 @@ class NetworkGameUI:
         sx = btns["send"].rect.x - 14
         pills_left = sx
         tick_pop = max(0.0, 1.0 - self.since_step / 0.25)
+        self._stat_rects: dict[str, pygame.Rect] = {}  # where each counter is (tips point at them)
         for label, val, accent in reversed(stats):
             pill_w = 78
             sx -= pill_w
@@ -1935,6 +2114,7 @@ class NetworkGameUI:
                 break
             pills_left = sx
             pill_rect = pygame.Rect(sx, rect.y + 11, pill_w, 42)
+            self._stat_rects[label] = pill_rect
             if label == "TICK" and tick_pop > 0:
                 pill_rect = pill_rect.inflate(int(6 * tick_pop), int(4 * tick_pop))
             pygame.draw.rect(surface, PANEL_INNER, pill_rect, border_radius=9)
@@ -4054,14 +4234,19 @@ class NetworkGameUI:
     def _draw_tut_highlight(self, surface, vp: pygame.Rect, btns: dict, target) -> None:
         pulse = 0.5 + 0.5 * math.sin(self.elapsed * 6)
         kind = target[0]
-        if kind == "button":
-            btn = btns.get(target[1])
-            if btn is None:
+        if kind in ("button", "rect"):  # a button by key, or any rectangle (e.g. a top-bar counter)
+            box = target[1] if kind == "rect" else getattr(btns.get(target[1]), "rect", None)
+            if box is None:
                 return
-            ring = btn.rect.inflate(10 + 6 * pulse, 10 + 6 * pulse)
+            ring = box.inflate(10 + 6 * pulse, 10 + 6 * pulse)
             pygame.draw.rect(surface, ACCENT_AMBER, ring, width=4, border_radius=14)
-            tip = (btn.rect.centerx, btn.rect.bottom + 10)
-            self._draw_tut_arrow(surface, tip, up=True)
+            self._draw_tut_arrow(surface, (box.centerx, box.bottom + 10), up=True)
+            return
+        if kind == "point":  # a spot on the map (e.g. a route's line)
+            centre, r = target[1], 30 + 5 * pulse
+            pygame.draw.circle(surface, OUTLINE, centre, r + 2, 6)
+            pygame.draw.circle(surface, ACCENT_AMBER, centre, r, 4)
+            self._draw_tut_arrow(surface, (centre[0], centre[1] - r - 6))
             return
         if kind == "node":
             cx, cy = self.node_pos(target[1], vp)
@@ -4075,19 +4260,20 @@ class NetworkGameUI:
 
     def _draw_tut_arrow(self, surface, tip: tuple[float, float], up: bool = False, left: bool = False) -> None:
         """A bouncing amber arrow whose point is at `tip` (pointing down unless told)."""
-        bob = abs(math.sin(self.elapsed * 5)) * 10
+        k = ARROW_SCALE
+        bob = abs(math.sin(self.elapsed * 5)) * 10 * k
         x, y = tip
         if left:
             x -= bob
-            pts = [(x, y), (x - 22, y - 16), (x - 22, y - 7), (x - 46, y - 7),
-                   (x - 46, y + 7), (x - 22, y + 7), (x - 22, y + 16)]
+            pts = [(x, y), (x - 22 * k, y - 16 * k), (x - 22 * k, y - 7 * k), (x - 46 * k, y - 7 * k),
+                   (x - 46 * k, y + 7 * k), (x - 22 * k, y + 7 * k), (x - 22 * k, y + 16 * k)]
         else:
             s = 1 if up else -1
             y += s * bob
-            pts = [(x, y), (x - 16, y + s * 22), (x - 7, y + s * 22), (x - 7, y + s * 46),
-                   (x + 7, y + s * 46), (x + 7, y + s * 22), (x + 16, y + s * 22)]
+            pts = [(x, y), (x - 16 * k, y + s * 22 * k), (x - 7 * k, y + s * 22 * k), (x - 7 * k, y + s * 46 * k),
+                   (x + 7 * k, y + s * 46 * k), (x + 7 * k, y + s * 22 * k), (x + 16 * k, y + s * 22 * k)]
         pygame.draw.polygon(surface, ACCENT_AMBER, pts)
-        pygame.draw.polygon(surface, OUTLINE, pts, 3)
+        pygame.draw.polygon(surface, OUTLINE, pts, 4)
 
     def _draw_wrapped_text(self, surface, text: str, font, color, x: int, y: int, max_width: int) -> int:
         words = text.split(" ")
