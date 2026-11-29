@@ -89,7 +89,12 @@ TUNES = {
         "bass": "1 1 8 1 1 1 8 5", "drums": "k.hhs.hhk.hhs.hs", "arp": True,
     },
 }
-TUNES[2] = TUNES[5]  # the old rainy-green backdrop (unused) borrows the blizzard tune
+TUNES[2] = {  # thunder green: a pattering, brooding C-minor tune for the rain
+    "bpm": 118, "chords": "Cm Ab Eb Bb Cm Ab Fm G",
+    "melody": ["G5 . G5 . Eb5 - C5 -", "Ab5 - G5 - Eb5 - C5 -", "Bb5 . Bb5 . G5 - Eb5 -", "F5 - - - D5 - Bb4 -",
+               "C6 - Bb5 - G5 . G5 .", "Ab5 - C6 - Eb6 - C6 -", "F5 - Ab5 - C6 - Ab5 F5", "G5 - - - B4 - D5 -"],
+    "bass": "1 . 1 5 . 5 1 .", "drums": "k.hhs.h.k.hhs.hh", "arp": True,
+}
 TUNES[7] = {  # volcano ridge: the last level - fastest, pounding, minor key
     "bpm": 144, "chords": "Dm Bb Gm A Dm Bb C A",
     "melody": ["D5 - F5 - A5 - D6 -", "C6 - Bb5 - F5 - D5 -", "G5 - Bb5 - D6 - C6 Bb5", "A5 - - - C#6 - E5 -",

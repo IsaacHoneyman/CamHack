@@ -58,7 +58,7 @@ CREDITS: list[tuple[str, str]] = [
     ("gap", ""),
     ("head", "Thanks for playing!"),
 ]
-BIRDS = ("pigeon", "robin", "seagull", "puffin", "pelican", "duck", "crow")
+BIRDS = ("pigeon", "robin", "seagull", "kingfisher", "puffin", "pelican", "duck", "crow")
 CREDITS_SPEED = 55.0  # pixels per second the credits scroll
 
 
@@ -249,15 +249,15 @@ def draw_title(ui, surface: pygame.Surface) -> None:
         number, _, title_text = name.partition(": ")
         surface.blit(ui.font_body.render(number.replace("Level ", "Level  "), True, m.TEXT_DIM), (card.x + 32, y + 4))
         surface.blit(ui.font_title.render(title_text or name, True, m.TEXT_PRIMARY), (card.x + 110, y))
+        # Stars: earned ones lit, the rest empty (a level not finished yet shows 0 of 3)
+        stars = 0 if rec is None else 3 if rec["ticks"] <= par else 2 if rec["ticks"] <= par * 1.5 else 1
+        for k in range(3):
+            m.draw_fancy_star(surface, (card.right - 70 + k * 22, y + 12), 10, k < stars)
         if rec is None:
             t = ui.font_body.render("not finished yet", True, m.TEXT_DIM)
-            surface.blit(t, t.get_rect(midright=(card.right - 22, y + 12)))
         else:
-            stars = 3 if rec["ticks"] <= par else 2 if rec["ticks"] <= par * 1.5 else 1
-            for k in range(3):
-                m.draw_fancy_star(surface, (card.right - 70 + k * 22, y + 12), 10, k < stars)
             t = ui.font_title.render(f"{rec['ticks']} ticks", True, (255, 255, 255))
-            surface.blit(t, t.get_rect(midright=(card.right - 96, y + 12)))
+        surface.blit(t, t.get_rect(midright=(card.right - 96, y + 12)))
         y += 30
 
     btns = title_buttons(ui, (w, h))

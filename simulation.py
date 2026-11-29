@@ -185,13 +185,18 @@ class Simulation:
         return all(a.edge_to(b) is not None for a, b in zip(route, route[1:]))
 
     def valid_route(self, route: list[Node]) -> bool:
-        """A data route: source -> one of the destinations along existing edges."""
+        """A data route: source -> one of the destinations along existing edges, never
+        passing through another destination on the way."""
         return bool(route) and route[-1] in self.dests and \
+            not any(n in self.dests for n in route[:-1]) and \
             self._valid_path(route, self.source, route[-1])
 
     def valid_ack_route(self, route: list[Node], dest: Node | None = None) -> bool:
-        """An ack route: destination (`dest`, default any) -> source along existing edges."""
+        """An ack route: destination (`dest`, default any) -> source along existing edges,
+        never passing through another destination on the way."""
         if not route or route[0] not in self.dests or (dest is not None and route[0] is not dest):
+            return False
+        if any(n in self.dests for n in route[1:]):
             return False
         return self._valid_path(route, route[0], self.source)
 

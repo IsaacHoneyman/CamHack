@@ -9,6 +9,19 @@ import pygame
 OUTLINE = (22, 28, 42)
 WHITE = (252, 253, 255)
 
+# Cat coats: every level has its own (Level.cat). fur = head/body/tail, light = paws,
+# stripes = forehead marks, ears = outer ears (None = same as fur), eyes = iris colour.
+CAT_COATS: dict[str, dict] = {
+    "ginger":  {"fur": (246, 154, 68),  "light": (252, 200, 150), "stripes": (194, 102, 34),  "ears": None,         "eyes": (238, 244, 112)},
+    "tabby":   {"fur": (156, 120, 84),  "light": (214, 188, 150), "stripes": (88, 62, 40),    "ears": None,         "eyes": (150, 220, 100)},
+    "cream":   {"fur": (246, 224, 176), "light": (255, 246, 222), "stripes": (214, 178, 120), "ears": None,         "eyes": (120, 200, 230)},
+    "black":   {"fur": (62, 60, 74),    "light": (104, 100, 118), "stripes": (40, 38, 50),    "ears": None,         "eyes": (250, 214, 70)},
+    "blue":    {"fur": (124, 146, 178), "light": (180, 196, 218), "stripes": (88, 106, 136),  "ears": None,         "eyes": (170, 236, 120)},
+    "siamese": {"fur": (240, 228, 206), "light": (122, 92, 72),   "stripes": (122, 92, 72),   "ears": (98, 72, 56), "eyes": (96, 176, 246)},
+    "white":   {"fur": (250, 250, 252), "light": (255, 222, 226), "stripes": (214, 216, 226), "ears": None,         "eyes": (246, 170, 60)},
+    "grey":    {"fur": (160, 160, 164), "light": (214, 214, 218), "stripes": (88, 88, 96),    "ears": None,         "eyes": (120, 226, 170)},
+}
+
 # Messenger birds, one per level backdrop. "ack" overrides recolour ack birds green.
 BIRD_SPECIES: dict[str, dict] = {
     "pigeon": {
@@ -53,6 +66,12 @@ BIRD_SPECIES: dict[str, dict] = {
         "bars": (60, 96, 210), "neck": ((250, 250, 250), (250, 250, 250)),
         "head": (40, 132, 84), "tail": (60, 60, 70), "beak": (248, 206, 60), "legs": (246, 150, 50),
         "ack": {"body": (150, 226, 170), "wing": (64, 182, 112)},
+    },
+    "kingfisher": {
+        "body": (34, 128, 196), "chest": (246, 138, 54), "wing": (26, 100, 172),
+        "bars": (126, 222, 246), "head": (34, 128, 196), "tail": (22, 86, 150),
+        "beak": (44, 44, 56), "legs": (240, 104, 70),
+        "ack": {"body": (70, 176, 116), "head": (70, 176, 116), "wing": (48, 150, 96), "tail": (40, 130, 86)},
     },
 }
 
@@ -224,7 +243,7 @@ class CartoonSpriteBank:
         self.pigeon_size = pigeon_size
         self._people: dict[tuple[str, str], pygame.Surface] = {}
         self._pigeons: dict[tuple, pygame.Surface] = {}
-        self._cats: dict[int, pygame.Surface] = {}
+        self._cats: dict[tuple[int, str], pygame.Surface] = {}
 
     def get_person(self, name: str, role: str = "relay", state: str = "normal") -> pygame.Surface:
         """Return cached standing cartoon person sprite (`state` in {'normal', 'working', 'down'})."""
@@ -251,10 +270,12 @@ class CartoonSpriteBank:
                 self._pigeons[key] = pygame.transform.flip(self._pigeons[base_key], True, False)
         return self._pigeons[key]
 
-    def get_cat(self, size: int = 30) -> pygame.Surface:
-        if size not in self._cats:
-            self._cats[size] = self._render_cat(size)
-        return self._cats[size]
+    def get_cat(self, size: int = 30, coat: str = "ginger") -> pygame.Surface:
+        """Cached cat head; `coat` is one of CAT_COATS (each level has its own)."""
+        key = (size, coat if coat in CAT_COATS else "ginger")
+        if key not in self._cats:
+            self._cats[key] = self._render_cat(size, key[1])
+        return self._cats[key]
 
     def _render_person(self, style: PersonStyle, state: str) -> pygame.Surface:
         # 2x supersampled canvas for a full standing cartoon character
@@ -495,7 +516,9 @@ class CartoonSpriteBank:
             pygame.draw.rect(surf, OUTLINE, bill, 3, border_radius=4)
             pygame.draw.circle(surf, OUTLINE, (84, 24), 1)
         else:
-            beak = [(75, 23), (89, 27), (75, 31)] if species != "robin" else [(75, 24), (86, 27), (75, 30)]
+            beak = ([(75, 24), (86, 27), (75, 30)] if species == "robin"
+                    else [(75, 22), (95, 27), (75, 31)] if species == "kingfisher"  # long dagger bill
+                    else [(75, 23), (89, 27), (75, 31)])
             pygame.draw.polygon(surf, pal["beak"], beak)
             if species == "seagull":
                 pygame.draw.circle(surf, (226, 60, 60), (83, 28), 2)
@@ -531,17 +554,19 @@ class CartoonSpriteBank:
 
         return pygame.transform.smoothscale(surf, self.pigeon_size)
 
-    def _render_cat(self, size: int = 30) -> pygame.Surface:
+    def _render_cat(self, size: int = 30, coat: str = "ginger") -> pygame.Surface:
         s = 72
         surf = pygame.Surface((s, s), pygame.SRCALPHA)
         cx, cy = s // 2, s // 2 + 4
-        fur = (246, 154, 68)
+        c = CAT_COATS[coat]
+        fur = c["fur"]
+        ear_fur = c["ears"] or fur
         inner_ear = (248, 186, 186)
 
         left_ear = [(cx - 20, cy - 6), (cx - 22, cy - 28), (cx - 4, cy - 16)]
         right_ear = [(cx + 20, cy - 6), (cx + 22, cy - 28), (cx + 4, cy - 16)]
         for ear in (left_ear, right_ear):
-            pygame.draw.polygon(surf, fur, ear)
+            pygame.draw.polygon(surf, ear_fur, ear)
             pygame.draw.polygon(surf, OUTLINE, ear, 4)
         pygame.draw.polygon(surf, inner_ear, [(cx - 17, cy - 10), (cx - 18, cy - 22), (cx - 8, cy - 15)])
         pygame.draw.polygon(surf, inner_ear, [(cx + 17, cy - 10), (cx + 18, cy - 22), (cx + 8, cy - 15)])
@@ -550,10 +575,10 @@ class CartoonSpriteBank:
         pygame.draw.ellipse(surf, OUTLINE, (cx - 22, cy - 18, 44, 36), 4)
 
         for sx in (-6, 0, 6):
-            pygame.draw.line(surf, (194, 102, 34), (cx + sx, cy - 16), (cx + sx, cy - 10), 3)
+            pygame.draw.line(surf, c["stripes"], (cx + sx, cy - 16), (cx + sx, cy - 10), 3)
 
         for ex in (cx - 9, cx + 9):
-            pygame.draw.ellipse(surf, (238, 244, 112), (ex - 5, cy - 6, 10, 10))
+            pygame.draw.ellipse(surf, c["eyes"], (ex - 5, cy - 6, 10, 10))
             pygame.draw.ellipse(surf, OUTLINE, (ex - 5, cy - 6, 10, 10), 2)
             pygame.draw.ellipse(surf, OUTLINE, (ex - 1, cy - 4, 3, 7))
 

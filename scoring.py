@@ -25,6 +25,13 @@ OLD_NAMES = {
 }
 
 
+def course() -> str:
+    """The scored levels in play order (their keys), e.g. "park,beach,green,...". A best full
+    run is saved with it and only counts while the levels stay the same."""
+    from levels import LEVELS  # here, not at the top: levels doesn't need scoring
+    return ",".join(lvl.key for lvl in (make() for make in LEVELS) if not lvl.tutorial)
+
+
 def stars_for(ticks: int, par: int) -> int:
     """3 stars at or under par, 2 within 1.5x par, else 1."""
     if ticks <= par:
@@ -36,7 +43,7 @@ def stars_for(ticks: int, par: int) -> int:
 
 class Records:
     """The best times on this PC: `levels` (Level.key -> {"ticks", "date"}) and `run`
-    (the best full run's {"ticks", "date"}, or None)."""
+    (the best full run's {"ticks", "date", "course"}, or None)."""
 
     def __init__(self) -> None:
         self.levels: dict[str, dict] = {}
@@ -49,7 +56,11 @@ class Records:
                     rec = self._rec(r)
                     if key not in self.levels or rec["ticks"] < self.levels[key]["ticks"]:
                         self.levels[key] = rec
-                self.run = self._rec(data["run"]) if data.get("run") else None
+                run = data.get("run")
+                # A full run only counts for the course it was played on: adding a level
+                # makes a run longer, so an older run (or one from before this was kept) is dropped.
+                if run and run.get("course") == course():
+                    self.run = {**self._rec(run), "course": course()}
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             self.levels, self.run = {}, None
 
@@ -70,7 +81,7 @@ class Records:
         """A full run of every level in `ticks` in total: True (and saved) if it's a new best."""
         if self.run is not None and self.run["ticks"] <= ticks:
             return False
-        self.run = {"ticks": int(ticks), "date": date.today().isoformat()}
+        self.run = {"ticks": int(ticks), "date": date.today().isoformat(), "course": course()}
         self.save()
         return True
 

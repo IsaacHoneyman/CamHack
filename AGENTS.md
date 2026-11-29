@@ -74,7 +74,8 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   The title screen shows the best full run big, then every level's best with its stars. The win card
   says "NEW BEST TIME!" / "NEW BEST FULL RUN!" or shows your best; after the last level the credits show
   the run's ticks. Ctrl+S skips and the tutorial (no par) aren't timed. Old points-format files are
-  ignored.
+  ignored. A full run is saved with its **course** (`scoring.course()`, the scored levels' keys in
+  order) and only counts while the levels stay the same, so adding a level drops the old best run.
 - **Stars:** 1 for finishing (always), 2 within 1.5x par (rounded down), 3 at or under par. The win
   card draws them glossy (they burst in) with each one's target underneath ("Finish",
   "≤ 22 ticks", "≤ 15 ticks").
@@ -110,24 +111,26 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Fullscreen-only** application. Cartoon look (sprites/palette in `game/ui.py`, `game/sprites.py`).
   Each level has its own animated backdrop (`Level.theme`) and its own messenger bird
   (`Level.bird`), all different: tutorial chalkboard + pigeons, 1 park + robins, 2 beach + seagulls,
-  3 container port (ships, container stacks, gantry cranes) + pelicans, 4 flooded town at sunset
-  (lighthouse on a flat islet) + ducks, 5 blizzard on a mountain pass + puffins, 6 volcano (lava pools, glowing cracks, smoking vents, embers) + crows. Acks have a green
+  3 rainy town green in a thunderstorm (puddles, pines, street lamps, lightning) + kingfishers,
+  4 container port (ships, container stacks, gantry cranes) + pelicans, 5 flooded town at sunset
+  (lighthouse on a flat islet) + ducks, 6 blizzard on a mountain pass + puffins, 7 volcano (lava pools, glowing cracks, smoking vents, embers) + crows. Acks have a green
   halo + "ACK #n" tag, data a "#n" tag, wake-up pigeons an amber halo + "WAKE UP" tag.
 - **Title screen** (`game/screens.py`) on launch: "Pigeon Loss", the all-time high score, Play
   (a full run from Level 1), Tutorial and Credits (keys Enter / T / C, Esc quits) and the **best
   times** table, whose level rows are clickable: a row plays that level **on its own** (`ui.solo`;
-  so do the number keys 1-6). A solo level's best time counts but it's never part of a full run; winning
+  inside a level, debug mode's number keys 1-7 do too). A solo level's best time counts but it's never part of a full run; winning
   it offers Replay or "Menu ▸" (back to the title, no credits). Over its own scene (theme
   "title": the coast at a stormy dusk, a toppled phone mast and a sparking snapped cable) with every bird flying by. Credits from the title skip the run score.
-- **Credits** roll after the last level (6) (its win card's button is "Credits ▸"): the run's score (and NEW
+- **Credits** roll after the last level (7) (its win card's button is "Credits ▸"): the run's score (and NEW
   HIGH SCORE!), then the team and every LLM that helped (`screens.CREDITS`). Click, or wait, to return to the title.
   Behind them the scenery crossfades through the journey: every level in play order, then the
   title scene ("Home"), captioned bottom-left. Backdrops for these screens are drawn with
   `ui.draw_theme(..., scenery_only=True)` (no network to keep clear of).
-- **Tutorial + six levels** (`LEVELS` in `levels.py`), in rising difficulty: 1 A Walk in the Park, 2 Seagull
-  Shore, 3 Container Port (2 HQs), 4 Sunset Flood (3 HQs), 5 Blizzard Pass (one HQ behind a
-  bottleneck), 6 Volcano Ridge (2 HQs behind narrow gateways: the hardest, about 18% harder than 5). Best times are saved under each level's fixed `Level.key` (park,
-  beach, port, flood, blizzard, volcano), so renaming a level keeps them. Each level (not the tutorial) has a par tick count, measured with a decent-player bot (about 15%
+- **Tutorial + seven levels** (`LEVELS` in `levels.py`), in rising difficulty: 1 A Walk in the Park, 2 Seagull
+  Shore, 3 Thunder Green (one HQ, a bigger map and more cats: between 2 and 4), 4 Container Port (2 HQs),
+  5 Sunset Flood (3 HQs), 6 Blizzard Pass (one HQ behind a
+  bottleneck), 7 Volcano Ridge (2 HQs behind narrow gateways: the hardest, about 18% harder than 6). Best times are saved under each level's fixed `Level.key` (park,
+  beach, green, port, flood, blizzard, volcano), so renaming a level keeps them. Each level (not the tutorial) has a par tick count, measured with a decent-player bot (about 15%
   over its median): finish under par for 3 stars, under 1.5x par for 2. Win screen has stars,
   confetti, Replay and Next Level.
 - **Tutorial ("Pigeon School")** comes before Level 1 (the title's Tutorial button). A lesson card at the bottom of
@@ -165,7 +168,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   thing; "Skip tips" ends them for that attempt. Cards sit wherever covers no people. The pointer
   arrows (tutorial and tips) are `ARROW_SCALE` (1.6x) size.
 - **Route limits** (`Level.route_limit`, `Level.routes_per_line`): at most `nodes // 4 + 1` routes
-  per level (tutorial and 1: 2, level 2: 3, 3 and 4: 4, 5: 5; `max_routes` overrides) and at most
+  per level (tutorial and 1: 2, level 2: 3, 3, 4 and 6: 4, 5 and 7: 5; `max_routes` overrides) and at most
   4 **lanes** on any one line, where each route's way out and its ACK way back are a lane each (so
   two "same way back" routes fill a line). Drawing finds its way round full lines (going out it
   prefers lines with room for the ACKs too); a way back or drag that would overfill a line is
@@ -188,7 +191,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   them is the player's job.
 - **Send** (Space; its tooltip lists each route's count) sends each route its count of unacked pigeons (never-sent first, then oldest,
   i.e. it resends).
-- **Cats:** a cat leaps out of the sea onto a line when it arrives (meow + "!"), sits there with
+- **Cats:** each level has its own coat (`Level.cat`, palette `CAT_COATS` in `game/sprites.py`): tutorial ginger, 1 tabby, 2 cream, 3 grey, 4 white, 5 blue-grey, 6 siamese, 7 black. A cat leaps out of the sea onto a line when it arrives (meow + "!"), sits there with
   paw dots counting its ticks left while the line glows red (a red hazard band drawn over any
   route lanes on it), pounces on pigeons ("CHOMP!",
   feathers, screen shake) and hops back into the sea when done.
@@ -215,14 +218,14 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   anywhere else just closes it. **Ctrl+M** returns to the menu from anywhere (levels or credits).
   The **title screen has Settings too** (top-right): Sound, Volume and **Debug mode** (title only).
 - **Debug mode** (`ui.debug_mode`, off every launch, toggled in the title's Settings) unlocks the
-  **dev keys**: 1-6 jump to a level, 0 / T to the tutorial, Ctrl+S skips a level. With it off they
+  **dev keys**: 1-7 jump to a level, 0 / T to the tutorial, Ctrl+S skips a level. With it off they
   do nothing. A DEBUG badge shows in the top bar (and on the title) while it's on. Player features
   (clicking a level row on the title, "Skip tutorial", the easter eggs) don't need it.
 - **Scenery** (backdrops) is placed with `NetworkGameUI._scatter`: every piece has a footprint of
   circles that must stay inside the map, clear of people's whole bodies and the links, and clear
   of all other scenery, so nothing overlaps or gets cut off at the edge.
 - Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
-  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · **debug mode only:** 1-6 jump to a
+  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · **debug mode only:** 1-7 jump to a
   level · 0 or T tutorial · Ctrl+S skip level (counts as a win, not timed) · **Esc** backs out of whatever's going on (Settings, the wake card, awaken / halt mode, drawing a route, a picked route), else opens Settings; on the title it closes Settings if open, else quits.
 
 ## Code layout
@@ -234,7 +237,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 | `edge.py` | `Edge` - two-way link: capacity per tick, cat chance + current cat, packets in transit |
 | `graph.py` | `Graph` - nodes by name + edges |
 | `simulation.py` | `Simulation` - all game rules; `send()`, `step()`, `won` |
-| `levels.py` | `LEVELS` (tutorial + 5 levels with par ticks); node positions are in pixels, UI rescales them |
+| `levels.py` | `LEVELS` (tutorial + 7 levels with par ticks); node positions are in pixels, UI rescales them |
 | `scoring.py` | Level score, all-time high score load/save (`highscore.json`) |
 | `game/screens.py` | Title screen and end credits |
 | `game/tutorial.py` | Tutorial lesson script: lessons, goals, highlights, scripted cat + crash |

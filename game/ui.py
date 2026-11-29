@@ -9,7 +9,7 @@ import pygame
 from edge import Edge
 from game.music import Music
 from game.sfx import Sfx
-from game.sprites import CartoonSpriteBank
+from game.sprites import CAT_COATS, CartoonSpriteBank
 from game.tutorial import Tutorial
 from game import screens
 from scoring import Records
@@ -92,7 +92,7 @@ BUTTON_TIPS = {
     "set_vol_minus": ("Quieter", "Turn the sound effects and music down."),
     "set_vol_plus": ("Louder", "Turn the sound effects and music up."),
     "set_restart": ("Restart level", "Start this level again."),
-    "set_debug": ("Debug mode", "For the devs: 1-6 jump to a level, 0 or T to the tutorial, Ctrl+S skips "
+    "set_debug": ("Debug mode", "For the devs: 1-7 jump to a level, 0 or T to the tutorial, Ctrl+S skips "
                                 "a level. Off for players."),
     "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title. The level you're on is lost (only finished "
                                               "levels get a best time; Ctrl+S skips don't)."),
@@ -290,7 +290,7 @@ class NetworkGameUI:
         self._scenery_only = False              # rendering for the title / credits: no network
         self.screen = "title"        # "title" (launch), "game", "credits" (after the last level)
         self.settings_open = False   # the top-bar Settings menu is showing (in a level or on the title)
-        self.debug_mode = False      # title Settings: unlocks the dev keys (1-6 / 0 / T jumps, Ctrl+S skip)
+        self.debug_mode = False      # title Settings: unlocks the dev keys (1-7 / 0 / T jumps, Ctrl+S skip)
         self._menu_confirm_at = -99.0  # "Return to menu" clicked once: click again to confirm
         self.records = Records()              # best times on this PC: per level, and the best full run
         self.run_ticks: dict[int, int] = {}   # level index -> fewest ticks this run
@@ -531,7 +531,10 @@ class NetworkGameUI:
         people already on it (or passing through a finish unless it's the target), and
         (with `limit`) without a line that has no lane left. Going out, it prefers lines
         with room for two lanes, so the ACKs can come back the same way."""
-        avoid = set(path[:-1]) | (self.goals() - {node})
+        if self.drawing_back and self._is_hq(node):
+            return None  # the acks head home: they never go via an HQ
+        # never through an HQ that isn't the target (incl. other HQs on the way back)
+        avoid = set(path[:-1]) | (self.goals() - {node}) | (set(self.level.dests) - {node})
         if not limit:
             return self._bfs(path[-1], {node}, avoid, set())
         counts = self._lane_counts()
@@ -666,6 +669,10 @@ class NetworkGameUI:
         if node in path:
             self.ack_draw_route = path[: path.index(node) + 1]
             self.status_message = f"Way back trimmed to {node.name}."
+            return
+        if self._is_hq(node):
+            self._error(f"The acks can't go through {node.name}: routes never pass through another HQ. "
+                        f"Click people to bring them home to {self.level.source.name}.")
             return
         sub_path = self._waypoint_path(path, node)
         if sub_path is None:
@@ -1524,7 +1531,7 @@ class NetworkGameUI:
             surface.blit(n, (x, p.y + 112))
         if on_title:
             surface.blit(self.font_title.render("Debug mode", True, TEXT_PRIMARY), (x, p.y + 135))
-            self._draw_wrapped_text(surface, "Dev keys: 1-6 jump to a level, 0 / T tutorial, Ctrl+S skip a level.",
+            self._draw_wrapped_text(surface, "Dev keys: 1-7 jump to a level, 0 / T tutorial, Ctrl+S skip a level.",
                                     self.font_small, TEXT_DIM, x, p.y + 172, p.w - 32)
         for key in SETTINGS_KEYS:
             if key in btns:
@@ -2209,7 +2216,7 @@ class NetworkGameUI:
         render, animate = {
             0: (self._render_park, self._animate_park),
             1: (self._render_beach, self._animate_beach),
-            2: (self._render_storm, self._animate_storm),   # rainy town green (no level uses it now)
+            2: (self._render_storm, self._animate_storm),   # rainy town green (Level 3: Thunder Green)
             3: (self._render_port, self._animate_port),
             4: (self._render_flood, self._animate_flood),
             5: (self._render_blizzard, self._animate_blizzard),
@@ -2384,7 +2391,7 @@ class NetworkGameUI:
                 pygame.draw.line(surface, (220, 244, 255), (x, y), (x + 10, y), 2)
 
     def _render_blizzard(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 5 (Blizzard Pass): a snowed-in mountain pass in a blizzard. Snowdrifts,
+        """Level 6 (Blizzard Pass): a snowed-in mountain pass in a blizzard. Snowdrifts,
         frozen ponds, rocks and snowy pines; snow drives across it sideways."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
@@ -2579,7 +2586,7 @@ class NetworkGameUI:
             pygame.draw.circle(surface, (214, 226, 214), (x, y), 1)
 
     def _render_volcano(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 6 (Volcano Ridge): dark basalt with glowing cracks, lava pools, rocks lit
+        """Level 7 (Volcano Ridge): dark basalt with glowing cracks, lava pools, rocks lit
         orange from below and smoking vents (smoke, bubbles and embers move each frame)."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
@@ -2928,7 +2935,7 @@ class NetworkGameUI:
             pygame.draw.rect(surface, OUTLINE, trolley, 2, border_radius=2)
 
     def _render_flood(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 4: a flooded seaside town at sunset; rooftops and treetops poke out of
+        """Level 5: a flooded seaside town at sunset; rooftops and treetops poke out of
         the water, junk floats about and a lighthouse sweeps its beam over everything."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
@@ -3890,23 +3897,26 @@ class NetworkGameUI:
     def _blit_cat(self, surface, x: float, y: float, scale: float = 1.0,
                   tail_phase: float = 0.0, squash: float = 1.0) -> None:
         s = max(0.2, scale)
+        coat = getattr(self.level, "cat", "ginger")  # each level has its own cat colour
+        coat = coat if coat in CAT_COATS else "ginger"
+        fur, fur_light = CAT_COATS[coat]["fur"], CAT_COATS[coat]["light"]
         pts = []
         for k in range(8):
             u = k / 7
             pts.append((x + (14 + 12 * u) * s,
                         y + (20 - 30 * u) * s + math.sin(tail_phase + u * 3) * 7 * u * s))
         pygame.draw.lines(surface, OUTLINE, False, pts, max(2, int(9 * s)))
-        pygame.draw.lines(surface, CAT_FUR, False, pts, max(1, int(5 * s)))
+        pygame.draw.lines(surface, fur, False, pts, max(1, int(5 * s)))
         body = pygame.Rect(0, 0, int(38 * s / squash), int(26 * s * squash))
         body.midbottom = (int(x), int(y + 26 * s))
-        pygame.draw.ellipse(surface, CAT_FUR, body)
+        pygame.draw.ellipse(surface, fur, body)
         pygame.draw.ellipse(surface, OUTLINE, body, 2)
         for dx in (-8, 8):
             paw = pygame.Rect(0, 0, max(2, int(11 * s)), max(2, int(7 * s)))
             paw.center = (int(x + dx * s), int(y + 25 * s))
-            pygame.draw.ellipse(surface, CAT_FUR_LIGHT, paw)
+            pygame.draw.ellipse(surface, fur_light, paw)
             pygame.draw.ellipse(surface, OUTLINE, paw, 1)
-        head = self.sprites.get_cat(46)
+        head = self.sprites.get_cat(46, coat)
         if abs(s - 1.0) > 0.01:
             head = pygame.transform.rotozoom(head, 0, s)
         surface.blit(head, head.get_rect(center=(int(x), int(y))))
