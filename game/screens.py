@@ -1,4 +1,4 @@
-"""Title screen (shown on launch, with the all-time high score) and the credits that roll
+"""Title screen (shown on launch, with your best times) and the credits that roll
 after the last level. The UI calls these while `ui.screen` is "title" or "credits"; the game
 itself is untouched underneath.
 """
@@ -152,7 +152,7 @@ def _scored_levels(ui) -> list:
     return ui._scored_levels_cache
 
 
-RUN_BOX = 92  # the big best-full-run number at the top of the best-times card
+RUN_BOX = 92  # the big best-total number at the top of the best-times card
 
 
 def _title_layout(ui, w: int, h: int) -> tuple[int, int, pygame.Rect, int]:
@@ -177,12 +177,11 @@ def title_buttons(ui, size: tuple[int, int]) -> dict:
     m = _ui_mod()
     w, h = size
     y = _title_layout(ui, w, h)[3]
-    bw, gap = 210, 18
-    x = w // 2 - (3 * bw + 2 * gap) // 2
+    bw, gap = 210, 18  # levels start from their rows in the best-times card
+    x = w // 2 - (2 * bw + gap) // 2
     return {
-        "play": m.Button(pygame.Rect(x, y, bw, 58), "Play  ▸", True, m.ACCENT_GREEN),
-        "tutorial": m.Button(pygame.Rect(x + bw + gap, y, bw, 58), "Tutorial", True, m.ACCENT_BLUE),
-        "credits": m.Button(pygame.Rect(x + 2 * (bw + gap), y, bw, 58), "Credits", True, m.ACCENT_AMBER),
+        "tutorial": m.Button(pygame.Rect(x, y, bw, 58), "Tutorial", True, m.ACCENT_BLUE),
+        "credits": m.Button(pygame.Rect(x + bw + gap, y, bw, 58), "Credits", True, m.ACCENT_AMBER),
     }
 
 
@@ -220,21 +219,23 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     # Best times: the fewest ticks each level has been finished in on this PC
     m.draw_cartoon_panel(surface, card, bg=m.PANEL_BG, radius=16, shadow_offset=5)
     pygame.draw.rect(surface, m.ACCENT_AMBER, card.inflate(-6, -6), width=3, border_radius=13)
-    # The big one: the best full run (every level in one go)
-    run = ui.records.run
+    # The big one: your best times on every level added up (from any sessions)
     n_levels = len(_scored_levels(ui))
-    head = ui.font_heading.render(f"BEST FULL RUN  (Levels 1-{n_levels} in one go)", True, m.ACCENT_AMBER)
+    total = ui.best_total
+    head = ui.font_heading.render("BEST TOTAL  (your best time on every level, added up)", True, m.ACCENT_AMBER)
     surface.blit(head, head.get_rect(center=(card.centerx, card.y + 20)))
-    if run:
+    if total is not None:
         pulse = 1 + 0.03 * math.sin(ui.elapsed * 3)
-        num = _outlined(ui.font_huge, f"{run['ticks']} ticks", (255, 255, 255), m.OUTLINE, 3)
+        num = _outlined(ui.font_huge, f"{total} ticks", (255, 255, 255), m.OUTLINE, 3)
         num = pygame.transform.rotozoom(num, 0, pulse)
         surface.blit(num, num.get_rect(center=(card.centerx, card.y + 58)))
     else:
-        none = ui.font_title.render(f"None yet - finish all {n_levels} in one go!", True, m.TEXT_MUTED)
+        done = sum(key in ui.records.levels for key, _, _ in _scored_levels(ui))
+        none = ui.font_title.render(f"Finish all {n_levels} levels for a total  ({done}/{n_levels} done)",
+                                    True, m.TEXT_MUTED)
         surface.blit(none, none.get_rect(center=(card.centerx, card.y + 56)))
     pygame.draw.line(surface, m.PANEL_BORDER, (card.x + 20, card.y + RUN_BOX - 4), (card.right - 20, card.y + RUN_BOX - 4), 2)
-    label = ui.font_heading.render("EACH LEVEL  (fewest ticks)  ·  click one to play it on its own", True, m.ACCENT_AMBER)
+    label = ui.font_heading.render("EACH LEVEL  (fewest ticks)  ·  click one to play it", True, m.ACCENT_AMBER)
     surface.blit(label, label.get_rect(center=(card.centerx, card.y + RUN_BOX + 18)))
     y = card.y + RUN_BOX + 42
     mouse = pygame.mouse.get_pos()
@@ -263,8 +264,8 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     btns = title_buttons(ui, (w, h))
     for b in btns.values():
         b.draw(surface, ui.font_title, b.rect.collidepoint(mouse))
-    hint = ui.font_body.render(f"Play = all {len(_scored_levels(ui))} in a row (a full run)   ·   or click a level above to play it "
-                               "on its own   ·   T tutorial   ·   C credits   ·   Esc quit", True, m.TEXT_MUTED)
+    hint = ui.font_body.render("Click a level above to play it   ·   T tutorial   ·   C credits   ·   Esc quit",
+                               True, m.TEXT_MUTED)
     surface.blit(hint, hint.get_rect(center=(w // 2, btn_y + 88)))
 
     # Settings, top-right (with Debug mode); drawn last so its menu sits on top
@@ -306,15 +307,13 @@ def title_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
         for key, b in title_buttons(ui, size).items():
             if b.rect.collidepoint(event.pos):
                 choice = key
-        for index, row in _level_rows(ui, *size):  # a level row: play just that level
+        for index, row in _level_rows(ui, *size):  # a level row: play that level
             if row.collidepoint(event.pos):
                 ui.sfx.play("click")
-                ui.start_solo(index)
+                ui.start_level(index)
                 return
     elif event.type == pygame.KEYDOWN:
-        if event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_p):
-            choice = "play"
-        elif event.key in (pygame.K_t, pygame.K_0):
+        if event.key in (pygame.K_t, pygame.K_0):
             choice = "tutorial"
         elif event.key == pygame.K_c:
             choice = "credits"
@@ -323,13 +322,13 @@ def title_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
         if choice == "credits":
             ui.show_credits(from_title=True)
         else:
-            ui.start_from_title(tutorial=choice == "tutorial")
+            ui.start_from_title(tutorial=True)
 
 
 # ---------------------------------------------------------------- credits
 
 def _credits_lines(ui) -> list[tuple[pygame.Surface | None, int]]:
-    """(rendered line or None for a gap, height) for the whole roll, run score first."""
+    """(rendered line or None for a gap, height) for the whole roll, your best total first."""
     m = _ui_mod()
     lines: list[tuple[pygame.Surface | None, int]] = []
 
@@ -337,21 +336,23 @@ def _credits_lines(ui) -> list[tuple[pygame.Surface | None, int]]:
         lines.append((surf, surf.get_height() + pad))
 
     add(_outlined(ui._big_font, "Pigeon Loss", m.ACCENT_AMBER, m.OUTLINE, 5), 30)
-    if ui.credits_from_title:  # just the credits: no run was played
+    if ui.credits_from_title:  # just the credits: no level was just beaten
         lines.append((None, 40))
     else:
         add(_outlined(ui.font_big, "The coast is connected!", m.TEXT_PRIMARY, m.OUTLINE, 3), 40)
-        add(ui.font_heading.render("YOUR RUN", True, m.ACCENT_AMBER), 8)
-        add(_outlined(ui.font_huge, f"{ui.run_total} ticks", (255, 255, 255), m.OUTLINE, 3), 8)
-        if ui.new_best_run:
-            add(_outlined(ui.font_big, "NEW BEST FULL RUN!", m.ACCENT_GREEN, m.OUTLINE, 3), 14)
-        elif ui.records.run:
-            add(ui.font_title.render(f"Best full run: {ui.records.run['ticks']} ticks", True, m.TEXT_MUTED), 14)
-        n = ui.run_new_bests
-        if n:
-            add(ui.font_title.render(f"...and {n} new best level time{'s' if n != 1 else ''}!", True, m.ACCENT_GREEN), 60)
+        total = ui.best_total
+        if total is not None:
+            add(ui.font_heading.render("YOUR BEST TOTAL", True, m.ACCENT_AMBER), 8)
+            add(_outlined(ui.font_huge, f"{total} ticks", (255, 255, 255), m.OUTLINE, 3), 8)
+            if ui.new_best_total:
+                add(_outlined(ui.font_big, "NEW BEST TOTAL!", m.ACCENT_GREEN, m.OUTLINE, 3), 60)
+            else:
+                lines.append((None, 50))
         else:
-            lines.append((None, 50))
+            n = len(_scored_levels(ui))
+            done = sum(key in ui.records.levels for key, _, _ in _scored_levels(ui))
+            add(ui.font_title.render(f"{done}/{n} levels done: finish them all for a best total!",
+                                     True, m.TEXT_MUTED), 60)
     for kind, text in CREDITS:
         if kind == "gap":
             lines.append((None, 34))

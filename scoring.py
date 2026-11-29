@@ -1,9 +1,8 @@
-"""Best times, saved on this PC: the fewest ticks for each level, and for a full run.
+"""Best times, saved on this PC: the fewest ticks for each level.
 
   - Each level (all but the tutorial) keeps its best (fewest ticks), recorded the moment you win it.
-  - The best **full run** is the fewest total ticks for every level played in one go from
-    the title's Play (no skipped levels; replaying a level during the run keeps your best
-    try at it). It's the big number on the title screen.
+  - The **best total** is those best times added up, from any sessions, once every level has
+    one. It's the big number on the title screen.
 
 Saved in `highscore.json` next to the game (git-ignored, so every machine has its own).
 Stars come from the level's par: at or under par = 3, within 1.5x par = 2, else 1. The
@@ -25,13 +24,6 @@ OLD_NAMES = {
 }
 
 
-def course() -> str:
-    """The scored levels in play order (their keys), e.g. "park,beach,green,...". A best full
-    run is saved with it and only counts while the levels stay the same."""
-    from levels import LEVELS  # here, not at the top: levels doesn't need scoring
-    return ",".join(lvl.key for lvl in (make() for make in LEVELS) if not lvl.tutorial)
-
-
 def stars_for(ticks: int, par: int) -> int:
     """3 stars at or under par, 2 within 1.5x par, else 1."""
     if ticks <= par:
@@ -42,12 +34,10 @@ def stars_for(ticks: int, par: int) -> int:
 
 
 class Records:
-    """The best times on this PC: `levels` (Level.key -> {"ticks", "date"}) and `run`
-    (the best full run's {"ticks", "date", "course"}, or None)."""
+    """The best times on this PC: `levels` (Level.key -> {"ticks", "date"})."""
 
     def __init__(self) -> None:
         self.levels: dict[str, dict] = {}
-        self.run: dict | None = None
         try:
             data = json.loads(HIGHSCORE_FILE.read_text())
             if isinstance(data, dict):
@@ -56,13 +46,9 @@ class Records:
                     rec = self._rec(r)
                     if key not in self.levels or rec["ticks"] < self.levels[key]["ticks"]:
                         self.levels[key] = rec
-                run = data.get("run")
-                # A full run only counts for the course it was played on: adding a level
-                # makes a run longer, so an older run (or one from before this was kept) is dropped.
-                if run and run.get("course") == course():
-                    self.run = {**self._rec(run), "course": course()}
+                # (older files also kept a "best full run": there's no such thing now, so it's dropped)
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            self.levels, self.run = {}, None
+            self.levels = {}
 
     @staticmethod
     def _rec(r: dict) -> dict:
@@ -77,16 +63,14 @@ class Records:
         self.save()
         return True
 
-    def record_run(self, ticks: int) -> bool:
-        """A full run of every level in `ticks` in total: True (and saved) if it's a new best."""
-        if self.run is not None and self.run["ticks"] <= ticks:
-            return False
-        self.run = {"ticks": int(ticks), "date": date.today().isoformat(), "course": course()}
-        self.save()
-        return True
+    def total(self, keys: list[str]) -> int | None:
+        """The best times of the levels `keys` added up, or None until every one has a best."""
+        if not keys or any(k not in self.levels for k in keys):
+            return None
+        return sum(self.levels[k]["ticks"] for k in keys)
 
     def save(self) -> None:
         try:
-            HIGHSCORE_FILE.write_text(json.dumps({"run": self.run, "levels": self.levels}, indent=1))
+            HIGHSCORE_FILE.write_text(json.dumps({"levels": self.levels}, indent=1))
         except OSError:
             pass  # read-only folder: keep them for this session only

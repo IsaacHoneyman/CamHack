@@ -69,13 +69,13 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 - **Win:** every packet has been acked. Fewer ticks is better.
 - **Best times** (`scoring.py`, `Records`), saved to `highscore.json` (git-ignored, so per PC, not
   global): each level keeps its **fewest ticks**, recorded the moment you win it (only a
-  faster finish replaces it), and the **best full run** is the fewest total ticks for every level in
-  one go from the title's Play (no skipped levels; replaying a level mid-run keeps its best try).
-  The title screen shows the best full run big, then every level's best with its stars. The win card
-  says "NEW BEST TIME!" / "NEW BEST FULL RUN!" or shows your best; after the last level the credits show
-  the run's ticks. Ctrl+S skips and the tutorial (no par) aren't timed. Old points-format files are
-  ignored. A full run is saved with its **course** (`scoring.course()`, the scored levels' keys in
-  order) and only counts while the levels stay the same, so adding a level drops the old best run.
+  faster finish replaces it). The **best total** (`Records.total`, `ui.best_total`) is those best
+  times added up, from any sessions, but only once **every** level has one (no "full run in one go"
+  any more). The title screen shows the best total big (or "Finish all 7 levels for a total (n/7
+  done)"), then every level's best with its stars. The win card says "NEW BEST TIME!" (plus "NEW
+  BEST TOTAL!" when that lowered the total) or shows your best; after the last level the credits
+  show the best total. Ctrl+S skips and the tutorial (no par) aren't timed. Old points-format files
+  and old "best full run" records are ignored.
 - **Stars:** 1 for finishing (always), 2 within 1.5x par (rounded down), 3 at or under par. The win
   card draws them glossy (they burst in) with each one's target underneath ("Finish",
   "≤ 22 ticks", "≤ 15 ticks").
@@ -115,14 +115,15 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   4 container port (ships, container stacks, gantry cranes) + pelicans, 5 flooded town at sunset
   (lighthouse on a flat islet) + ducks, 6 blizzard on a mountain pass + puffins, 7 volcano (lava pools, glowing cracks, smoking vents, embers) + crows. Acks have a green
   halo + "ACK #n" tag, data a "#n" tag, wake-up pigeons an amber halo + "WAKE UP" tag.
-- **Title screen** (`game/screens.py`) on launch: "Pigeon Loss", the all-time high score, Play
-  (a full run from Level 1), Tutorial and Credits (keys Enter / T / C, Esc quits) and the **best
-  times** table, whose level rows are clickable: a row plays that level **on its own** (`ui.solo`;
-  inside a level, debug mode's number keys 1-7 do too). A solo level's best time counts but it's never part of a full run; winning
-  it offers Replay or "Menu ▸" (back to the title, no credits). Over its own scene (theme
-  "title": the coast at a stormy dusk, a toppled phone mast and a sparking snapped cable) with every bird flying by. Credits from the title skip the run score.
-- **Credits** roll after the last level (7) (its win card's button is "Credits ▸"): the run's score (and NEW
-  HIGH SCORE!), then the team and every LLM that helped (`screens.CREDITS`). Click, or wait, to return to the title.
+- **Title screen** (`game/screens.py`) on launch: "Pigeon Loss", the **best total**, the **best
+  times** table and Tutorial and Credits buttons (keys T / C, Esc quits). There's **no Play
+  button**: levels start from their rows (`ui.start_level`; inside a level, debug mode's number
+  keys 1-7 do too). A level not finished yet shows 3 empty stars and "not finished yet". Over its own scene (theme
+  "title": the coast at a stormy dusk, a toppled phone mast and a sparking snapped cable) with every bird flying by. Credits from the title skip the score.
+- **Win card** (every level, tutorial too): **Replay (R)**, **Menu** (back to the title) and
+  **Next →** (N; on the last level "Credits ▸").
+- **Credits** roll after the last level (7) (its win card's Next is "Credits ▸"): your best total
+  (and NEW BEST TOTAL!) or how many levels are left to finish, then the team and every LLM that helped (`screens.CREDITS`). Click, or wait, to return to the title.
   Behind them the scenery crossfades through the journey: every level in play order, then the
   title scene ("Home"), captioned bottom-left. Backdrops for these screens are drawn with
   `ui.draw_theme(..., scenery_only=True)` (no network to keep clear of).
@@ -132,7 +133,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   bottleneck), 7 Volcano Ridge (2 HQs behind narrow gateways: the hardest, about 18% harder than 6). Best times are saved under each level's fixed `Level.key` (park,
   beach, green, port, flood, blizzard, volcano), so renaming a level keeps them. Each level (not the tutorial) has a par tick count, measured with a decent-player bot (about 15%
   over its median): finish under par for 3 stars, under 1.5x par for 2. Win screen has stars,
-  confetti, Replay and Next Level.
+  confetti, Replay, Menu and Next.
 - **Tutorial ("Pigeon School")** comes before Level 1 (the title's Tutorial button). A lesson card at the bottom of
   the map teaches one mechanic at a time and waits for the player to do it, with a pulsing ring +
   arrow on what to use. Every scripted event is **staged so the action makes sense right then**:
@@ -240,7 +241,7 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
 | `graph.py` | `Graph` - nodes by name + edges |
 | `simulation.py` | `Simulation` - all game rules; `send()`, `step()`, `won` |
 | `levels.py` | `LEVELS` (tutorial + 7 levels with par ticks); node positions are in pixels, UI rescales them |
-| `scoring.py` | Level score, all-time high score load/save (`highscore.json`) |
+| `scoring.py` | Best time per level, their total, load/save (`highscore.json`) |
 | `game/screens.py` | Title screen and end credits |
 | `game/tutorial.py` | Tutorial lesson script: lessons, goals, highlights, scripted cat + crash |
 | `game/ui.py` | `NetworkGameUI` - all drawing, input and animation |

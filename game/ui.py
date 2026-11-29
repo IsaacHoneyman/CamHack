@@ -97,7 +97,8 @@ BUTTON_TIPS = {
     "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title. The level you're on is lost (only finished "
                                               "levels get a best time; Ctrl+S skips don't)."),
     "replay": ("Replay  (R)", "Play this level again."),
-    "next": ("Next  (N)", "On to the next level (or, for a level played on its own, back to the menu)."),
+    "next": ("Next  (N)", "On to the next level (the credits after the last one)."),
+    "win_menu": ("Menu", "Back to the title screen and its best times."),
     "draw_cancel": ("Cancel this route  (Esc)", "Stop drawing it. Right-click does the same."),
     "draw_undo": ("Undo last stop  (Backspace)", "Take back the last person you clicked."),
     "delete": ("Delete route  (Delete or X)", "Removes this route. Pigeons already flying on it carry on."),
@@ -297,26 +298,20 @@ class NetworkGameUI:
         self.settings_open = False   # the top-bar Settings menu is showing (in a level or on the title)
         self.debug_mode = False      # title Settings: unlocks the dev keys (1-7 / 0 / T jumps, Ctrl+S skip)
         self._menu_confirm_at = -99.0  # "Return to menu" clicked once: click again to confirm
-        self.records = Records()              # best times on this PC: per level, and the best full run
-        self.run_ticks: dict[int, int] = {}   # level index -> fewest ticks this run
-        self.run_new_bests = 0                # new best times set this run
+        self.records = Records()              # best times on this PC: per level (and their total)
         self.credits_at = 0.0
-        self.credits_from_title = False   # credits opened from the title: no run score to show
-        self.solo = False                 # playing one level on its own (not a full run)
+        self.credits_from_title = False   # credits opened from the title: no score to show
         self.credits_length = 60.0        # seconds the credits take to roll by (set while drawing)
         self.reset_level(0)
 
     # ------------------------------------------------------------------ state
 
     def reset_level(self, index: int | None = None) -> None:
-        prev = getattr(self, "level_index", None)
         if index is not None:
             self.level_index = index
-            if index == self._first_real_level() and prev != index:
-                self.run_ticks, self.run_new_bests = {}, 0  # Level 1 from elsewhere: a new run
         self._skipped = False     # Ctrl+S'd: not timed
         self.new_best = False     # this win beat the level's best time
-        self.new_best_run = False  # ...and finished a full run faster than ever
+        self.new_best_total = False  # ...and with every level done, the best total went down
         self.level = self.levels[self.level_index]()
         random.seed(2026 if self.level.tutorial else None)  # the tutorial plays out the same every time
         self.sim = self.level.new_simulation()
@@ -395,41 +390,33 @@ class NetworkGameUI:
         self.music.play(self.level.theme if value == "game" and hasattr(self, "level") else value)
 
     def next_level(self) -> None:
-        """The win card's Next button / N: in a full run, on to the next level (credits
-        after the last level); a level played on its own goes back to the menu."""
-        if self.solo:
-            self.return_to_menu()
-            return
+        """The win card's Next button / N: on to the next level (credits after the last)."""
         nxt = self.level_index + 1
         if nxt >= len(self.levels):  # finished the last level: roll the credits
             self.show_credits()
             return
         self.reset_level(nxt)
 
+    def scored_keys(self) -> list[str]:
+        """Every scored level's key (all but the tutorial), in play order."""
+        return [make().key for make in self.levels[self._first_real_level():]]
+
     @property
-    def run_total(self) -> int:
-        """Ticks this run took over the levels finished in it."""
-        return sum(self.run_ticks.values())
+    def best_total(self) -> int | None:
+        """Your best time on every level added up (from any sessions), once each has one."""
+        return self.records.total(self.scored_keys())
 
     def start_from_title(self, tutorial: bool) -> None:
-        """Title screen's Play (a fresh run from Level 1) or Tutorial."""
-        self.solo = False
-        self.run_ticks, self.run_new_bests = {}, 0
-        self.reset_level(0 if tutorial else self._first_real_level())
-        self.screen = "game"
+        """Title screen's Tutorial (or Level 1)."""
+        self.start_level(0 if tutorial else self._first_real_level())
 
-    def start_solo(self, index: int) -> None:
-        """Play one level on its own (a title screen row, or the number keys): its best time
-        counts, but it isn't part of a full run."""
-        self.solo = True
-        self.run_ticks, self.run_new_bests = {}, 0
+    def start_level(self, index: int) -> None:
+        """Play a level: a title screen row, or the number keys (debug mode)."""
         self.reset_level(index)
         self.screen = "game"
-        self.status_message = (f"Playing {self.level.name} on its own: its best time counts, "
-                               "but it isn't part of a full run.")
 
     def show_credits(self, from_title: bool = False) -> None:
-        """Roll the credits: after finishing the last level (the run's ticks first), or from
+        """Roll the credits: after finishing the last level (your best total first), or from
         the title screen's Credits button (just the credits)."""
         self.credits_from_title = from_title
         self.screen = "credits"
@@ -1399,16 +1386,12 @@ class NetworkGameUI:
     def _win(self) -> None:
         self.over = True
         self.won_at = self.elapsed
-        if not self.level.tutorial:  # score it, and keep the all-time high score up to date
+        if not self.level.tutorial:  # score it: the level's best time (and the best total)
             if not self._skipped:  # time it, and keep the level's best time up to date
-                ticks = self.sim.tick
-                self.run_ticks[self.level_index] = min(self.run_ticks.get(self.level_index, ticks), ticks)
-                self.new_best = self.records.record_level(self.level.key, ticks)
-                self.run_new_bests += self.new_best
-                scored = range(self._first_real_level(), len(self.levels))
-                if (not self.solo and self.level_index == len(self.levels) - 1
-                        and all(i in self.run_ticks for i in scored)):
-                    self.new_best_run = self.records.record_run(self.run_total)  # every level in one go
+                before = self.best_total
+                self.new_best = self.records.record_level(self.level.key, self.sim.tick)
+                after = self.best_total  # every level done: did the total of bests go down?
+                self.new_best_total = after is not None and (before is None or after < before)
         self.confetti = []
         self.music.duck()  # let the fanfare through
         self.sfx.play("win")
@@ -1463,9 +1446,12 @@ class NetworkGameUI:
         if self.over:
             w, h = size
             last = self.level_index + 1 >= len(self.levels)
-            btns["next"] = Button(pygame.Rect(w // 2 + 8, h // 2 + 96, 210, 46),
-                                  "Menu  ▸" if self.solo else "Credits  ▸" if last else "Next Level  →", True, ACCENT_GREEN)
-            btns["replay"] = Button(pygame.Rect(w // 2 - 218, h // 2 + 96, 210, 46), "Replay (R)", True, ACCENT_BLUE)
+            bw, gap = 156, 12  # Replay · Menu · Next, across the win card
+            x0 = w // 2 - (3 * bw + 2 * gap) // 2
+            btns["replay"] = Button(pygame.Rect(x0, h // 2 + 96, bw, 46), "Replay (R)", True, ACCENT_BLUE)
+            btns["win_menu"] = Button(pygame.Rect(x0 + bw + gap, h // 2 + 96, bw, 46), "Menu", True, ACCENT_AMBER)
+            btns["next"] = Button(pygame.Rect(x0 + 2 * (bw + gap), h // 2 + 96, bw, 46),
+                                  "Credits  ▸" if last else "Next  →", True, ACCENT_GREEN)
         return btns
 
     def _settings_panel(self, anchor: pygame.Rect) -> pygame.Rect:
@@ -1527,8 +1513,7 @@ class NetworkGameUI:
             self._menu_confirm_at = -99.0
 
     def return_to_menu(self) -> None:
-        """Back to the title screen; the current run (its scores) is thrown away."""
-        self.run_ticks, self.run_new_bests = {}, 0
+        """Back to the title screen (the level in progress is dropped)."""
         self.settings_open = False
         self._menu_confirm_at = -99.0
         self.reboot_mode = self.halt_mode = False
@@ -1793,7 +1778,7 @@ class NetworkGameUI:
                 self.next_level()
             elif (self.debug_mode and pygame.K_1 <= key <= pygame.K_9
                   and key - pygame.K_1 + self._first_real_level() < len(self.levels)):  # dev key
-                self.start_solo(key - pygame.K_1 + self._first_real_level())  # a jump: played on its own
+                self.start_level(key - pygame.K_1 + self._first_real_level())  # a jump
             elif self.debug_mode and key in (pygame.K_0, pygame.K_t) and self._first_real_level():  # dev key
                 self.reset_level(0)
             elif self.over:
@@ -1850,7 +1835,7 @@ class NetworkGameUI:
             if self.level.tutorial or self.elapsed - self._menu_confirm_at < 3.0:
                 self.return_to_menu()
             else:
-                self._menu_confirm_at = self.elapsed  # a run's at stake: ask once more
+                self._menu_confirm_at = self.elapsed  # a level's in progress: ask once more
         elif key in ("restart", "replay"):
             self.reset_level()
         elif key == "delete" and self.selected_plan in self.plans:
@@ -1872,6 +1857,8 @@ class NetworkGameUI:
             self.send_all(only=self.selected_plan)
         elif key == "next":
             self.next_level()
+        elif key == "win_menu":
+            self.return_to_menu()
 
     # -------------------------------------------------------------- effects
 
@@ -2076,7 +2063,7 @@ class NetworkGameUI:
     def _draw_button_tip(self, surface: pygame.Surface, btns: dict, mouse_pos: tuple[int, int]) -> None:
         """After a short hover, a tooltip under the button: its name and key, and what it does."""
         key = next((k for k, b in btns.items() if b.rect.collidepoint(mouse_pos) and k in BUTTON_TIPS), None)
-        if self.over and key not in ("next", "replay", "settings") + SETTINGS_KEYS:
+        if self.over and key not in ("next", "replay", "win_menu", "settings") + SETTINGS_KEYS:
             key = None  # the rest sit under the win card's shade
         if key != self._tip_key:
             self._tip_key, self._tip_since = key, self.elapsed
@@ -4197,15 +4184,15 @@ class NetworkGameUI:
             (self.font_small, ["Beat par for 3 stars!", "So close. Under par gets 3 stars.", "Flawless."][
                 0 if self.stars == 1 else 1 if self.stars == 2 else 2], TEXT_DIM, card.y + 252)
             if self._skipped or self.level.key not in self.records.levels else
-            (self.font_heading, ("NEW BEST FULL RUN!  " if self.new_best_run else "")
-             + ("NEW BEST TIME!" if self.new_best else f"Your best: {self.records.levels[self.level.key]['ticks']} ticks"),
-             ACCENT_GREEN if self.new_best or self.new_best_run else ACCENT_CYAN,
+            (self.font_heading, ("NEW BEST TIME!" if self.new_best else f"Your best: {self.records.levels[self.level.key]['ticks']} ticks")
+             + ("  ·  NEW BEST TOTAL!" if self.new_best_total else ""),
+             ACCENT_GREEN if self.new_best or self.new_best_total else ACCENT_CYAN,
              card.y + 254),
         ]
         for font, text, col, cy in lines:
             s = font.render(text, True, col)
             surface.blit(s, s.get_rect(center=(w // 2, cy)))
-        for key in ("replay", "next"):
+        for key in ("replay", "win_menu", "next"):
             btns[key].draw(surface, self.font_heading, btns[key].rect.collidepoint(mouse_pos))
 
         for c in self.confetti:
