@@ -159,12 +159,14 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   "Send n" and "✕ Delete" (Delete/X keys too). Clicking anywhere else closes it (Send and Step
   keep it, so you can send-step-send).
 - **Level 1 second-route tips** (a mini tutorial): every time Level 1 is played **until it's been
-  beaten on this PC** (it has a best time), saving the first route starts 5 short popups
+  beaten on this PC** (it has a best time; in debug mode always), saving the first route starts 7 short popups
   (`ROUTE_TIPS` in `game/ui.py`), each pointing at what it's about with the tutorial's ring + arrow:
   1 you can have two routes (rings the ROUTES counter; Next) · 2 make a second route (rings a person
   off your routes; done when it's saved) · 3 use both: press Send (rings Send) · 4 delete a route
-  (rings the newest route's line, then its card's ✕ Delete) · 5 make a new one (rings a person, then
-  ↶ Undo / ✕ Cancel while drawing; done when it's saved). Steps move on when the player does the
+  (rings the newest route's line, then its card's ✕ Delete) · 5 make a new one (rings a person; done when
+  drawing starts) · 6 undo a stop (rings ↶ Undo; done on Undo or Cancel) · 7 now finish the route
+  (rings whoever to click next: the person again if undone back to You, else HQ, then HQ again /
+  You for the way back; done when it's saved). Steps move on when the player does the
   thing; "Skip tips" ends them for that attempt. Cards sit wherever covers no people. The pointer
   arrows (tutorial and tips) are `ARROW_SCALE` (1.6x) size.
 - **Route limits** (`Level.route_limit`, `Level.routes_per_line`): at most `nodes // 4 + 1` routes

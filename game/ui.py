@@ -115,7 +115,12 @@ ROUTE_TIPS = [
     ("delete", "Delete a route",
      "Click a route's line to open its card, then press ✕ Delete.", None, "delete"),
     ("redraw", "Make a new one",
-     "Draw a new route. Slipped? ↶ Undo takes back the last stop, ✕ Cancel drops the route.", None, "redraw"),
+     "Start a new route: click {suggest}.", None, "suggest"),
+    ("undo", "Undo a stop",
+     "↶ Undo (Backspace) takes back your last stop. Try it! (✕ Cancel would drop the whole route.)",
+     None, "undo"),
+    ("finish", "Now finish the route",
+     "{finish_text}", None, "finish"),
 ]
 ARROW_SCALE = 1.6  # size of the bouncing pointer arrows (tutorial + tips)
 SETTINGS_KEYS = ("set_mute", "set_vol_minus", "set_vol_plus", "set_restart", "set_menu", "set_debug")
@@ -712,11 +717,12 @@ class NetworkGameUI:
         self._reset_draft()
 
     def _start_route_tips(self) -> None:
-        """Level 1, every time until it's been beaten on this PC: once the first route exists,
-        walk through a second route one short popup at a time (see ROUTE_TIPS)."""
+        """Level 1, every time until it's been beaten on this PC (always in debug mode): once the
+        first route exists, walk through a second route one short popup at a time (ROUTE_TIPS)."""
         if (self.route_tips is None and self.level.key == "park" and len(self.plans) == 1
-                and self.level.route_limit > 1 and "park" not in self.records.levels):
-            self.route_tips = {"i": 0, "at": self.elapsed, "next": False, "sent": self._sends()}
+                and self.level.route_limit > 1
+                and ("park" not in self.records.levels or self.debug_mode)):  # debug: always, for testing
+            self.route_tips = {"i": 0, "at": self.elapsed, "next": False, "sent": self._sends(), "progress": 0}
 
     def _sends(self) -> int:
         return sum(st.times_sent for st in self.sim.packets.values())
@@ -727,7 +733,13 @@ class NetworkGameUI:
             return
         if i != self.route_tips["i"]:
             self.sfx.play("save")
-        self.route_tips.update(i=i, at=self.elapsed, next=False, sent=self._sends())
+        self.route_tips.update(i=i, at=self.elapsed, next=False, sent=self._sends(), progress=self._draft_progress())
+
+    def _draft_progress(self) -> int:
+        """How far the route being drawn has got (clicks so far); goes down on Undo / Cancel."""
+        if not (self.drawing_back or len(self.route) > 1):
+            return 0
+        return len(self.route) + (len(self.ack_draw_route) + 1 if self.drawing_back else 0)
 
     def _update_route_tips(self) -> None:
         """Move the tips along as the player does each thing (or presses Next)."""
@@ -750,10 +762,18 @@ class NetworkGameUI:
         elif key == "delete":
             if len(self.plans) < 2:
                 self._tip_goto(4)
-        elif key == "redraw":
+        elif key in ("redraw", "undo", "finish"):
+            drawing = self.drawing_back or len(self.route) > 1
             if two:
-                self._tip_goto(5)  # all done
+                self._tip_goto(len(ROUTE_TIPS))  # route saved: all done
                 self.status_message = "That's routes sorted: make, use, delete and redraw. Good luck!"
+            elif key == "redraw" and drawing:
+                self._tip_goto(t["i"] + 1)
+            elif key == "undo":
+                if self._draft_progress() < t["progress"]:
+                    self._tip_goto(t["i"] + 1)  # they undid (or cancelled): now finish it
+                else:
+                    t["progress"] = self._draft_progress()  # more stops clicked first: undo from there
 
     def _tip_suggest(self) -> Node | None:
         """Someone to send a new route through: off every current route, nearest the middle."""
@@ -768,10 +788,14 @@ class NetworkGameUI:
             return [("rect", self._stat_rects["ROUTES"])]
         if kind == "suggest" and self._tip_suggest() is not None:
             return [("node", self._tip_suggest())]
-        if kind == "redraw":  # who to click, then (while drawing) Undo / Cancel
-            if self.drawing_back or len(self.route) > 1:
-                return [("button", k) for k in ("draw_undo", "draw_cancel") if k in btns]
-            return [("node", self._tip_suggest())] if self._tip_suggest() is not None else []
+        if kind == "undo":
+            return [("button", "draw_undo")] if "draw_undo" in btns else []
+        if kind == "finish":  # whoever to click next to get the route saved
+            if not (self.drawing_back or len(self.route) > 1):
+                return [("node", self._tip_suggest())] if self._tip_suggest() is not None else []
+            if self.drawing_back and len(self.ack_draw_route) > 1:  # a different way back: ends on You
+                return [("node", self.level.source)]
+            return [("node", self.level.dest)]
         if kind == "send":
             return [("button", "send")]
         if kind == "delete" and "delete" in btns:  # the route's card is open: its Delete button
@@ -788,7 +812,16 @@ class NetworkGameUI:
         i = self.route_tips["i"]
         _, _, text, label, _ = ROUTE_TIPS[i]
         sug = self._tip_suggest()
-        text = text.format(limit=self.level.route_limit, used=len(self.plans), hq=self.level.dest.name,
+        hq = self.level.dest.name
+        if self.drawing_back and len(self.ack_draw_route) > 1:
+            finish_text = f"Click {self.level.source.name} to finish the way back - that saves it."
+        elif self.drawing_back:
+            finish_text = f"Click {hq} again to bring the ACKs back the same way - that saves it."
+        elif len(self.route) > 1:
+            finish_text = f"Keep going: click {hq}, then {hq} again to bring the ACKs back."
+        else:
+            finish_text = f"Back at the start - click {sug.name if sug else 'someone'} again, then {hq}, then {hq} again."
+        text = text.format(finish_text=finish_text, limit=self.level.route_limit, used=len(self.plans), hq=hq,
                            suggest=sug.name if sug else "someone else")
         w = min(560, vp.w - 40)
         lines, line = [], ""
