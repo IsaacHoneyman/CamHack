@@ -1351,8 +1351,11 @@ class NetworkGameUI:
             return {}
         node, options = self.wake_choice
         nx, ny = self.node_pos(node, vp)
-        labels = [f"{label}  ·  {len(path) - 1} hop{'s' if len(path) != 2 else ''}" for label, path, _ in options]
-        bw = max(self.font_body.size(t)[0] for t in labels) + 34
+        labels = [f"{label}  ·  {len(path) - 1} hop{'s' if len(path) != 2 else ''}"
+                  + ("  (someone asleep)" if any(n.is_down for n in path[1:-1]) else "")
+                  for label, path, _ in options]
+        title_w = self.font_heading.size(f"Wake {node.name} via...")[0]
+        bw = max(max(self.font_body.size(t)[0] for t in labels) + 34, title_w + 4)
         card = pygame.Rect(0, 0, bw + 24, 44 + len(options) * 38 + 36)
         card.midbottom = (int(nx), int(ny) - 96)
         if card.top < vp.top + 8:
@@ -1363,7 +1366,7 @@ class NetworkGameUI:
         for k, ((label, path, plan), text) in enumerate(zip(options, labels)):
             asleep_on_way = any(n.is_down for n in path[1:-1])
             btns[f"wake_{k}"] = Button(pygame.Rect(card.x + 12, card.y + 38 + k * 38, bw, 32),
-                                       text + ("  (someone asleep)" if asleep_on_way else ""),
+                                       text,
                                        not asleep_on_way, plan.colour)
         btns["wake_cancel"] = Button(pygame.Rect(card.x + 12, card.bottom - 40, bw, 28), "Cancel", True, ACCENT_RED)
         return btns

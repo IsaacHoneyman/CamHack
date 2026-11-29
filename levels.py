@@ -262,7 +262,7 @@ def level_six() -> Level:  # Blizzard Pass: one HQ behind a bottleneck
     )
     return Level(
         name="Level 6: Blizzard Pass", key="blizzard",
-        tagline="The final test: one HQ, a blizzard, hungry cats and sleepy people.",
+        tagline="Over the pass: one HQ behind a bottleneck, a blizzard, hungry cats and sleepy people.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
         num_packets=20, ack_timeout=28, crash_chance=0.013, par_ticks=120,
         theme=5, bird="puffin", cat="siamese",
