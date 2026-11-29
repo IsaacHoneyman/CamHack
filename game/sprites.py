@@ -20,6 +20,9 @@ CAT_COATS: dict[str, dict] = {
     "siamese": {"fur": (240, 228, 206), "light": (122, 92, 72),   "stripes": (122, 92, 72),   "ears": (98, 72, 56), "eyes": (96, 176, 246)},
     "white":   {"fur": (250, 250, 252), "light": (255, 222, 226), "stripes": (214, 216, 226), "ears": None,         "eyes": (246, 170, 60)},
     "grey":    {"fur": (160, 160, 164), "light": (214, 214, 218), "stripes": (88, 88, 96),    "ears": None,         "eyes": (120, 226, 170)},
+    # space cat: purple, in a glass bubble helmet
+    "cosmic":  {"fur": (178, 132, 228), "light": (222, 198, 248), "stripes": (118, 78, 178),  "ears": None,         "eyes": (120, 250, 220),
+                "helmet": True},
 }
 
 # Messenger birds, one per level backdrop. "ack" overrides recolour ack birds green.
@@ -67,6 +70,12 @@ BIRD_SPECIES: dict[str, dict] = {
         "head": (40, 132, 84), "tail": (60, 60, 70), "beak": (248, 206, 60), "legs": (246, 150, 50),
         "ack": {"body": (150, 226, 170), "wing": (64, 182, 112)},
     },
+    "astro": {  # a pigeon in a spacesuit and a glass bubble helmet
+        "body": (236, 238, 246), "chest": (252, 252, 255), "wing": (196, 204, 222),
+        "bars": (250, 130, 70), "head": (196, 208, 224), "neck": ((84, 196, 172), (164, 128, 224)),
+        "tail": (170, 180, 200), "beak": (248, 168, 48), "legs": (120, 130, 150), "helmet": True,
+        "ack": {"body": (170, 236, 192), "chest": (214, 250, 226), "wing": (80, 196, 128)},
+    },
     "kingfisher": {
         "body": (34, 128, 196), "chest": (246, 138, 54), "wing": (26, 100, 172),
         "bars": (126, 222, 246), "head": (34, 128, 196), "tail": (22, 86, 150),
@@ -74,6 +83,18 @@ BIRD_SPECIES: dict[str, dict] = {
         "ack": {"body": (70, 176, 116), "head": (70, 176, 116), "wing": (48, 150, 96), "tail": (40, 130, 86)},
     },
 }
+
+
+def _draw_bubble_helmet(surf: pygame.Surface, centre: tuple[int, int], r: int) -> None:
+    """A glass space helmet over a head: tinted glass, a rim and a shine (blended, not painted over)."""
+    x, y = centre
+    glass = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+    pygame.draw.circle(glass, (170, 226, 255, 70), (x, y), r)
+    pygame.draw.arc(glass, (255, 255, 255, 210), (x - r + 5, y - r + 5, r * 2 - 10, r * 2 - 10), 1.9, 2.9, 3)  # shine
+    pygame.draw.circle(glass, (255, 255, 255, 230), (x - r * 0.45, y - r * 0.5), max(2, r // 9))
+    pygame.draw.circle(glass, (40, 60, 90, 255), (x, y), r, 3)                # rim
+    pygame.draw.circle(glass, (220, 240, 255, 200), (x, y), r - 3, 1)
+    surf.blit(glass, (0, 0))
 
 
 @dataclass(frozen=True)
@@ -530,6 +551,8 @@ class CartoonSpriteBank:
         pygame.draw.circle(surf, WHITE, (69, 22), 1)
         if species == "seagull":  # stern little brow
             pygame.draw.line(surf, OUTLINE, (62, 17), (71, 19), 3)
+        if pal.get("helmet"):  # glass bubble helmet over the head (a separate layer so the glass blends)
+            _draw_bubble_helmet(surf, (69, 25), 21)
 
         if wing_frame == 0:
             wing = [(34, 38), (22, 10), (40, 8), (52, 26), (48, 40)]
@@ -586,5 +609,7 @@ class CartoonSpriteBank:
         for side in (-1, 1):
             pygame.draw.line(surf, OUTLINE, (cx + 10 * side, cy + 5), (cx + 25 * side, cy + 3), 2)
             pygame.draw.line(surf, OUTLINE, (cx + 10 * side, cy + 8), (cx + 25 * side, cy + 10), 2)
+        if c.get("helmet"):  # space cat: a glass bubble over the whole head, ears and all
+            _draw_bubble_helmet(surf, (cx, cy - 4), 32)
 
         return pygame.transform.smoothscale(surf, (size, size))

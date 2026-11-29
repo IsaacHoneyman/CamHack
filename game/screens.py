@@ -5,6 +5,7 @@ itself is untouched underneath.
 from __future__ import annotations
 
 import math
+import sys
 
 import pygame
 
@@ -15,7 +16,7 @@ CREDITS: list[tuple[str, str]] = [
     ("name", "Isaac James Honeyman"),
     ("gap", ""),
     ("head", "Starring"),
-    ("name", "Pigeons, robins, seagulls, puffins, pelicans, ducks and crows"),
+    ("name", "Pigeons, robins, seagulls, kingfishers, pelicans, ducks, puffins, crows and space pigeons"),
     ("small", "...and the cats (boo)"),
     ("gap", ""),
     ("head", "Built with"),
@@ -58,7 +59,7 @@ CREDITS: list[tuple[str, str]] = [
     ("gap", ""),
     ("head", "Thanks for playing!"),
 ]
-BIRDS = ("pigeon", "robin", "seagull", "kingfisher", "puffin", "pelican", "duck", "crow")
+BIRDS = ("pigeon", "robin", "seagull", "kingfisher", "puffin", "pelican", "duck", "crow", "astro")
 CREDITS_SPEED = 55.0  # pixels per second the credits scroll
 
 
@@ -94,18 +95,19 @@ def _flying_birds(ui, surface: pygame.Surface, count: int = 9, alpha: int = 255)
 
 
 def _shade(surface: pygame.Surface, shade: int) -> None:
-    dark = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-    dark.fill((10, 16, 30, shade))
-    surface.blit(dark, (0, 0))
+    surface.blit(_ui_mod().flat_overlay(surface.get_size(), (10, 16, 30), shade), (0, 0))
 
 
 def _journey(ui) -> list[tuple]:
-    """The credits' backdrops: every level's scenery in play order, then home (the title scene)."""
-    stops = []
-    for make in ui.levels:
-        lvl = make()
-        stops.append((lvl.theme % 8, lvl.name.replace(": ", "  ·  ")))
-    return stops + [("title", "Home")]
+    """The credits' backdrops: every level's scenery in play order, then home (the title scene).
+    Built once (it's asked every frame)."""
+    if getattr(ui, "_journey_cache", None) is None:
+        stops = []
+        for make in ui.levels:
+            lvl = make()
+            stops.append((lvl.theme, lvl.name.replace(": ", "  ·  ")))
+        ui._journey_cache = stops + [("title", "Home")]
+    return ui._journey_cache
 
 
 JOURNEY_FADE = 2.5  # seconds to crossfade from one level's scenery to the next
@@ -127,8 +129,11 @@ def _journey_backdrop(ui, surface: pygame.Surface) -> None:
         surface.blit(nxt, (0, 0))
     _shade(surface, 120)
     cap = stops[i + 1][1] if i + 1 < len(stops) and into > per - JOURNEY_FADE / 2 else stops[i][1]
-    label = _outlined(ui.font_title, cap, (255, 255, 255), _ui_mod().OUTLINE, 2)
-    label.set_alpha(200)
+    if getattr(ui, "_journey_label", (None,))[0] != cap:  # the caption, rendered once per place
+        label = _outlined(ui.font_title, cap, (255, 255, 255), _ui_mod().OUTLINE, 2)
+        label.set_alpha(200)
+        ui._journey_label = (cap, label)
+    label = ui._journey_label[1]
     surface.blit(label, label.get_rect(bottomleft=(28, h - 22)))
 
 
@@ -146,7 +151,7 @@ def _set_cursor(ui, hand: bool) -> None:
 
 def _scored_levels(ui) -> list:
     """(key, name, par) of every scored level (all but the tutorial), built once."""
-    if getattr(ui, "_scored_levels_cache", None) is None:
+    if getattr(ui, "_scored_levels_cache", None) is None:  # (asked every frame: build once)
         ui._scored_levels_cache = [(lvl.key, lvl.name, lvl.par_ticks) for lvl in
                                    (make() for make in ui.levels[ui._first_real_level():])]
     return ui._scored_levels_cache
@@ -200,6 +205,19 @@ def _title_settings(ui, size: tuple[int, int]) -> dict:
     return btns
 
 
+def _title_art(ui, angle: float, w: int) -> pygame.Surface:
+    """The big wobbling "Pigeon Loss": outlined once, and each tilt (to 0.1 degree) rotated
+    once and kept, instead of re-rendering and rotating it every frame."""
+    cache = ui.__dict__.setdefault("_title_art_cache", {})
+    if "base" not in cache:
+        cache["base"] = _outlined(ui._big_font, "Pigeon Loss", _ui_mod().ACCENT_AMBER, _ui_mod().OUTLINE, 5)
+    base = cache["base"]
+    key = (round(angle, 1), w)
+    if key not in cache:
+        cache[key] = pygame.transform.rotozoom(base, key[0], min(1.0, (w - 80) / base.get_width()))
+    return cache[key]
+
+
 def draw_title(ui, surface: pygame.Surface) -> None:
     m = _ui_mod()
     w, h = surface.get_size()
@@ -209,8 +227,7 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     title_y, tag_y, card, btn_y = _title_layout(ui, w, h)
 
     bob = math.sin(ui.elapsed * 1.6) * 6
-    title = _outlined(ui._big_font, "Pigeon Loss", m.ACCENT_AMBER, m.OUTLINE, 5)
-    title = pygame.transform.rotozoom(title, math.sin(ui.elapsed * 0.9) * 1.5, min(1.0, (w - 80) / title.get_width()))
+    title = _title_art(ui, math.sin(ui.elapsed * 0.9) * 1.5, w)
     surface.blit(title, title.get_rect(center=(w // 2, int(title_y + bob))))
     tag = _outlined(ui.font_title, "A tsunami wrecked the internet. Keep the messages flying by pigeon.",
                     m.TEXT_PRIMARY, m.OUTLINE, 2)
@@ -264,7 +281,8 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     btns = title_buttons(ui, (w, h))
     for b in btns.values():
         b.draw(surface, ui.font_title, b.rect.collidepoint(mouse))
-    hint = ui.font_body.render("Click a level above to play it   ·   T tutorial   ·   C credits   ·   Esc quit",
+    quit_hint = "" if sys.platform == "emscripten" else "   ·   Esc quit"  # a browser tab can't quit
+    hint = ui.font_body.render("Click a level above to play it   ·   T tutorial   ·   C credits" + quit_hint,
                                True, m.TEXT_MUTED)
     surface.blit(hint, hint.get_rect(center=(w // 2, btn_y + 88)))
 
@@ -368,7 +386,10 @@ def _credits_lines(ui) -> list[tuple[pygame.Surface | None, int]]:
 def draw_credits(ui, surface: pygame.Surface) -> None:
     m = _ui_mod()
     w, h = surface.get_size()
-    lines = _credits_lines(ui)
+    key = (ui.credits_at, ui.credits_from_title)  # the roll's lines, rendered once per showing
+    if getattr(ui, "_credits_cache", (None,))[0] != key:
+        ui._credits_cache = (key, _credits_lines(ui))
+    lines = ui._credits_cache[1]
     total = sum(hgt for _, hgt in lines)
     ui.credits_length = (h + 20 + total) / CREDITS_SPEED  # how long the roll takes to go by
     _journey_backdrop(ui, surface)

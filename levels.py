@@ -20,7 +20,7 @@ class Level:
     tagline: str = ""      # one-liner shown on the level card
     cat_stay: tuple[int, int] = (3, 4)  # ticks a cat sits on a line (the first only lets in-flight pigeons by)
     cat_appetite: int = 1               # pigeons a cat snatches per tick
-    theme: int = 0         # backdrop: 0 park, 1 beach, 2 rainy town green, 3 container port, 4 sunset town, 5 blizzard, 6 chalkboard, 7 volcano
+    theme: int = 0         # backdrop: 0 park, 1 beach, 2 rainy town green, 3 container port, 4 sunset town, 5 blizzard, 6 chalkboard, 7 volcano, 8 space
     bird: str = "pigeon"   # messenger bird (game/sprites.py BIRD_SPECIES); every level has its own
     cat: str = "ginger"    # cat coat colour (game/sprites.py CAT_COATS); every level has its own
     tutorial: bool = False  # scripted lessons (game/tutorial.py) instead of random events
@@ -457,4 +457,78 @@ def level_seven() -> Level:
     )
 
 
-LEVELS = [tutorial, level_one, level_two, level_three, level_four, level_five, level_six, level_seven]
+def level_eight() -> Level:
+    # The real finale, out in space. A fast "highway" runs down the middle (Ben, Eli/Fay, Ivy,
+    # Lou/Max, Pia: wide links) but it's where the cats prowl; the outer lanes are calmer but
+    # narrower and slower. Two HQs (Moon and Mars), each reachable from the highway's end.
+    g = _build(
+        {
+            "You":     (4.0, 60, 390),
+            "Ana":     (2.5, 190, 170),
+            "Ben":     (3.0, 190, 390),
+            "Cleo":    (2.5, 190, 610),
+            "Dev":     (2.0, 330, 90),
+            "Eli":     (3.0, 330, 280),
+            "Fay":     (3.0, 330, 500),
+            "Gus":     (2.0, 330, 690),
+            "Hana":    (2.5, 480, 180),
+            "Ivy":     (3.5, 480, 390),
+            "Jay":     (2.5, 480, 600),
+            "Kim":     (2.0, 630, 90),
+            "Lou":     (3.0, 630, 280),
+            "Max":     (3.0, 630, 500),
+            "Nia":     (2.0, 630, 690),
+            "Oz":      (2.5, 780, 180),
+            "Pia":     (3.5, 780, 390),
+            "Quin":    (2.5, 780, 600),
+            "Moon HQ": (3.0, 940, 230),
+            "Mars HQ": (3.0, 940, 550),
+        },
+        [
+            ("You", "Ana", 2, 0.03),
+            ("You", "Ben", 3, 0.035),
+            ("You", "Cleo", 2, 0.03),
+            ("Ana", "Ben", 1, 0.05),
+            ("Ben", "Cleo", 1, 0.05),
+            ("Ana", "Dev", 2, 0.03),
+            ("Ana", "Eli", 2, 0.035),
+            ("Ben", "Eli", 2, 0.035),
+            ("Ben", "Fay", 2, 0.035),
+            ("Cleo", "Fay", 2, 0.035),
+            ("Cleo", "Gus", 2, 0.03),
+            ("Dev", "Hana", 2, 0.035),
+            ("Eli", "Hana", 1, 0.04),
+            ("Eli", "Ivy", 3, 0.05),
+            ("Fay", "Ivy", 3, 0.05),
+            ("Fay", "Jay", 1, 0.04),
+            ("Gus", "Jay", 2, 0.035),
+            ("Hana", "Kim", 2, 0.035),
+            ("Hana", "Lou", 2, 0.035),
+            ("Ivy", "Lou", 3, 0.05),
+            ("Ivy", "Max", 3, 0.05),
+            ("Jay", "Max", 2, 0.035),
+            ("Jay", "Nia", 2, 0.035),
+            ("Kim", "Oz", 2, 0.035),
+            ("Lou", "Oz", 1, 0.04),
+            ("Lou", "Pia", 3, 0.05),
+            ("Max", "Pia", 3, 0.05),
+            ("Max", "Quin", 1, 0.04),
+            ("Nia", "Quin", 2, 0.035),
+            ("Oz", "Moon HQ", 2, 0.035),
+            ("Pia", "Moon HQ", 2, 0.05),
+            ("Pia", "Mars HQ", 2, 0.05),
+            ("Quin", "Mars HQ", 2, 0.035),
+        ],
+    )
+    return Level(
+        name="Level 8: Comet Causeway", key="space",
+        tagline="Out among the stars: the fast highway is cat country. Moon or Mars, either HQ will do.",
+        graph=g, source=g.nodes["You"],
+        dests=[g.nodes["Moon HQ"], g.nodes["Mars HQ"]],
+        num_packets=20, ack_timeout=36, crash_chance=0.013, par_ticks=170,
+        theme=8, bird="astro", cat="cosmic",
+    )
+
+
+LEVELS = [tutorial, level_one, level_two, level_three, level_four, level_five, level_six, level_seven,
+          level_eight]

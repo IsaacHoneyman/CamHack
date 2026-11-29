@@ -102,6 +102,13 @@ TUNES[7] = {  # volcano ridge: the last level - fastest, pounding, minor key
     "bass": "1 1 8 1 1 1 8 5", "drums": "kkh.s.hhkkh.s.hs", "arp": True,
 }
 
+TUNES[8] = {  # comet causeway: the space finale - bright, fast and sparkly, in E major
+    "bpm": 150, "chords": "E C#m A B E G#m A B", "lead": "pulse50",
+    "melody": ["E5 G#5 B5 - E6 - B5 G#5", "C#6 - B5 - G#5 - E5 -", "A5 - C#6 - E6 - C#6 A5", "B5 - - - D#6 - F#5 -",
+               "G#5 - B5 - E6 - G#6 -", "G#6 - F#6 - D#6 - B5 -", "C#6 - A5 - E6 - C#6 -", "B5 - D#6 - F#6 - - -"],
+    "bass": "1 8 1 8 5 8 5 8", "drums": "k.hhs.hhk.hks.hh", "arp": True,
+}
+
 # Off the map: the title screen's main theme and the end credits
 TUNES["title"] = {  # catchy and upbeat: the game's theme tune
     "bpm": 128, "chords": "D A Bm G D A G A",

@@ -92,7 +92,7 @@ BUTTON_TIPS = {
     "set_vol_minus": ("Quieter", "Turn the sound effects and music down."),
     "set_vol_plus": ("Louder", "Turn the sound effects and music up."),
     "set_restart": ("Restart level", "Start this level again."),
-    "set_debug": ("Debug mode", "For the devs: 1-7 jump to a level, 0 or T to the tutorial, Ctrl+S skips "
+    "set_debug": ("Debug mode", "For the devs: 1-8 jump to a level, 0 or T to the tutorial, Ctrl+S skips "
                                 "a level. Off for players."),
     "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title. The level you're on is lost (only finished "
                                               "levels get a best time; Ctrl+S skips don't)."),
@@ -185,6 +185,9 @@ def _star_points(cx: float, cy: float, r: float, inner: float = 0.47, spin: floa
             for k in range(10)]
 
 
+_STAR_CACHE: dict = {}  # (radius, filled) -> a ready-drawn still star
+
+
 def draw_fancy_star(surface: pygame.Surface, centre: tuple[float, float], r: float, filled: bool,
                     spin: float = 0.0) -> None:
     """A cartoon star: drop shadow, two-tone gold (or dark slate when not earned) and a
@@ -192,6 +195,21 @@ def draw_fancy_star(surface: pygame.Surface, centre: tuple[float, float], r: flo
     if r < 2:
         return
     cx, cy = centre
+    if spin == 0 and cx == int(cx) and cy == int(cy) and r * 1.5 == int(r * 1.5):
+        # A still star at a whole-pixel spot (the title's rows): drawn once and kept.
+        # Same pixels as drawing it fresh, just not redone every frame.
+        key = (r, filled)
+        if key not in _STAR_CACHE:
+            sprite = pygame.Surface((int(r * 3), int(r * 3)), pygame.SRCALPHA)
+            _paint_fancy_star(sprite, r * 1.5, r * 1.5, r, filled, 0.0)
+            _STAR_CACHE[key] = sprite
+        surface.blit(_STAR_CACHE[key], (cx - r * 1.5, cy - r * 1.5))
+        return
+    _paint_fancy_star(surface, cx, cy, r, filled, spin)
+
+
+def _paint_fancy_star(surface: pygame.Surface, cx: float, cy: float, r: float, filled: bool,
+                      spin: float) -> None:
     shadow = pygame.Surface((int(r * 3), int(r * 3)), pygame.SRCALPHA)
     pygame.draw.polygon(shadow, (0, 0, 0, 90), _star_points(r * 1.5 + r * 0.08, r * 1.5 + r * 0.14, r, spin=spin))
     surface.blit(shadow, (cx - r * 1.5, cy - r * 1.5))
@@ -199,6 +217,77 @@ def draw_fancy_star(surface: pygame.Surface, centre: tuple[float, float], r: flo
     pygame.draw.polygon(surface, rim, _star_points(cx, cy, r, spin=spin))
     pygame.draw.polygon(surface, body, _star_points(cx, cy - r * 0.04, r * 0.8, spin=spin))
     pygame.draw.polygon(surface, OUTLINE, _star_points(cx, cy, r, spin=spin), max(2, int(r * 0.12)))
+
+
+FX_CELL = 32  # grid cell size for blending effect layers back (see _FxPen): small = less blending
+_FX_LAYERS: dict = {}  # size -> a reusable, always-cleared see-through layer for backdrop effects
+
+
+class _FxPen:
+    """Draws see-through effects (rain, embers, twinkles...) onto a shared layer the size of
+    the map, remembering where it drew. `flush` then blends just those grid cells onto the
+    screen and wipes them, so the layer stays clear for next time. Blending only where
+    something was drawn gives exactly the same pixels as blending the whole layer, but costs
+    far less (that matters in the browser build), and the layer isn't re-made every frame.
+    Use it like pygame.draw without the surface: pen.circle(colour, centre, r)."""
+
+    def __init__(self, size: tuple[int, int]) -> None:
+        if size not in _FX_LAYERS:
+            if len(_FX_LAYERS) > 4:
+                _FX_LAYERS.clear()
+            _FX_LAYERS[size] = pygame.Surface(size, pygame.SRCALPHA)
+        self.layer = _FX_LAYERS[size]
+        self.dirty: list[pygame.Rect] = []
+
+    def __getattr__(self, name: str):
+        fn = getattr(pygame.draw, name)
+
+        def draw(*args, **kwargs):
+            r = fn(self.layer, *args, **kwargs)
+            self.dirty.append(r)
+            return r
+        return draw
+
+    def flush(self, surface: pygame.Surface, topleft: tuple[int, int]) -> None:
+        if not self.dirty:
+            return
+        bounds = self.layer.get_rect()
+        union = self.dirty[0].unionall(self.dirty[1:]).clip(bounds)
+        c = FX_CELL
+        cells = set()
+        for r in self.dirty:
+            r = r.clip(bounds)
+            if r.w > 0 and r.h > 0:
+                for gx in range(r.left // c, (r.right - 1) // c + 1):
+                    for gy in range(r.top // c, (r.bottom - 1) // c + 1):
+                        cells.add((gx, gy))
+        if len(cells) * c * c >= union.w * union.h * 0.6:
+            areas = [union]  # nearly everywhere anyway: one blit
+        else:  # separate cells don't overlap, so every pixel is still blended exactly once
+            areas = [pygame.Rect(gx * c, gy * c, c, c).clip(union) for gx, gy in cells]
+        x0, y0 = topleft
+        for a in areas:
+            surface.blit(self.layer, (x0 + a.x, y0 + a.y), a)
+            self.layer.fill((0, 0, 0, 0), a)
+        self.dirty = []
+
+
+_OVERLAYS: dict = {}
+
+
+def flat_overlay(size: tuple[int, int], colour: tuple[int, int, int], alpha: int) -> pygame.Surface:
+    """An even see-through wash (dimming, a lightning flash) as one plain surface with a
+    single transparency, made once. Blending that is several times cheaper than a per-pixel
+    alpha layer (it matters a lot in the browser build); colours match to within 1/255."""
+    key = (size, colour, alpha)
+    if key not in _OVERLAYS:
+        if len(_OVERLAYS) > 8:
+            _OVERLAYS.clear()
+        wash = pygame.Surface(size)
+        wash.fill(colour)
+        wash.set_alpha(alpha)
+        _OVERLAYS[key] = wash
+    return _OVERLAYS[key]
 
 
 def draw_dashed_line(surface, colour, a, b, width=2, dash=10, gap=7, offset=0.0) -> None:
@@ -296,7 +385,7 @@ class NetworkGameUI:
         self._scenery_only = False              # rendering for the title / credits: no network
         self.screen = "title"        # "title" (launch), "game", "credits" (after the last level)
         self.settings_open = False   # the top-bar Settings menu is showing (in a level or on the title)
-        self.debug_mode = False      # title Settings: unlocks the dev keys (1-7 / 0 / T jumps, Ctrl+S skip)
+        self.debug_mode = False      # title Settings: unlocks the dev keys (1-8 / 0 / T jumps, Ctrl+S skip)
         self._menu_confirm_at = -99.0  # "Return to menu" clicked once: click again to confirm
         self.records = Records()              # best times on this PC: per level (and their total)
         self.credits_at = 0.0
@@ -398,8 +487,11 @@ class NetworkGameUI:
         self.reset_level(nxt)
 
     def scored_keys(self) -> list[str]:
-        """Every scored level's key (all but the tutorial), in play order."""
-        return [make().key for make in self.levels[self._first_real_level():]]
+        """Every scored level's key (all but the tutorial), in play order (built once:
+        the title asks every frame)."""
+        if getattr(self, "_scored_keys", None) is None:
+            self._scored_keys = [make().key for make in self.levels[self._first_real_level():]]
+        return self._scored_keys
 
     @property
     def best_total(self) -> int | None:
@@ -425,8 +517,11 @@ class NetworkGameUI:
             self.sfx.play("win")
 
     def _first_real_level(self) -> int:
-        """Index of Level 1 (the tutorial, if any, comes before it)."""
-        return 1 if self.levels and self.levels[0]().tutorial else 0
+        """Index of Level 1 (the tutorial, if any, comes before it). Worked out once: it's
+        asked several times a frame and would otherwise build the tutorial level each time."""
+        if getattr(self, "_first_real", None) is None:
+            self._first_real = 1 if self.levels and self.levels[0]().tutorial else 0
+        return self._first_real
 
     def tutorial_finished(self) -> None:
         """Called by the tutorial when its last lesson is done."""
@@ -1549,7 +1644,7 @@ class NetworkGameUI:
             surface.blit(n, (x, p.y + 112))
         if on_title:
             surface.blit(self.font_title.render("Debug mode", True, TEXT_PRIMARY), (x, p.y + 135))
-            self._draw_wrapped_text(surface, "Dev keys: 1-7 jump to a level, 0 / T tutorial, Ctrl+S skip a level.",
+            self._draw_wrapped_text(surface, "Dev keys: 1-8 jump to a level, 0 / T tutorial, Ctrl+S skip a level.",
                                     self.font_small, TEXT_DIM, x, p.y + 172, p.w - 32)
         for key in SETTINGS_KEYS:
             if key in btns:
@@ -2161,7 +2256,18 @@ class NetworkGameUI:
             btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
 
     def _draw_viewport(self, surface: pygame.Surface, viewport: pygame.Rect) -> None:
-        draw_cartoon_panel(surface, viewport, bg=SEA_BG, radius=14, shadow_offset=4)
+        # The map's panel, drawn only where it shows: the backdrop covers everything inside
+        # (`inner` below), so just its edge strips (outline, rounded corners, the shadow
+        # under it) get painted. Same pixels as drawing it all, a fraction of the work.
+        old_clip = surface.get_clip()
+        r, sh = 14, 4
+        for strip in (pygame.Rect(viewport.x, viewport.y, viewport.w, r),
+                      pygame.Rect(viewport.x, viewport.bottom - r, viewport.w, r + sh),
+                      pygame.Rect(viewport.x, viewport.y, r, viewport.h),
+                      pygame.Rect(viewport.right - r, viewport.y, r, viewport.h)):
+            surface.set_clip(strip.clip(old_clip))
+            draw_cartoon_panel(surface, viewport, bg=SEA_BG, radius=r, shadow_offset=sh)
+        surface.set_clip(old_clip)
         corners = self._save_corners(surface, viewport, 14)
         old_clip = surface.get_clip()
         inner = viewport.inflate(-4, -4)
@@ -2227,7 +2333,7 @@ class NetworkGameUI:
             if art is not None:
                 surface.blit(art, rect.topleft)
                 return
-        self.draw_theme(surface, rect, self.level.theme % 8)
+        self.draw_theme(surface, rect, self.level.theme)
 
     def draw_theme(self, surface: pygame.Surface, rect: pygame.Rect, theme, scenery_only: bool = False) -> None:
         """Draw backdrop `theme` (a Level.theme, or "title") into `rect`. With `scenery_only`
@@ -2242,6 +2348,7 @@ class NetworkGameUI:
             5: (self._render_blizzard, self._animate_blizzard),
             6: (self._render_chalkboard, self._animate_chalkboard),
             7: (self._render_volcano, self._animate_volcano),
+            8: (self._render_space, self._animate_space),
             "title": (self._render_title_scene, self._animate_title_scene),
         }[theme]
         key = (theme, rect.size, None if scenery_only else id(self.level))
@@ -2485,18 +2592,18 @@ class NetworkGameUI:
 
     def _animate_blizzard(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
         t = self.elapsed
-        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pen = _FxPen(rect.size)
         gust = 0.6 + 0.4 * math.sin(t * 0.7 + extra["seed"])  # the wind picks up and eases off
         for x0, y0, speed, size, phase in extra["flakes"]:
             x = (x0 + t * speed * (1.2 + gust)) % (rect.w + 40) - 20
             y = (y0 + t * speed * 0.55 + math.sin(t * 2 + phase) * 6) % (rect.h + 40) - 20
-            pygame.draw.circle(layer, (140, 166, 204, 110), (x, y), size + 1)  # faint edge: visible on snow
-            pygame.draw.circle(layer, (255, 255, 255, 230), (x, y), size)
+            pen.circle((140, 166, 204, 110), (x, y), size + 1)  # faint edge: visible on snow
+            pen.circle((255, 255, 255, 230), (x, y), size)
         for k in range(6):  # streaks of wind-driven snow
             yy = (k * 131 + t * 40) % rect.h
             xx = (k * 257 + t * 520 * gust) % (rect.w + 300) - 150
-            pygame.draw.line(layer, (255, 255, 255, int(70 * gust)), (xx, yy), (xx + 120, yy + 18), 2)
-        surface.blit(layer, rect.topleft)
+            pen.line((255, 255, 255, int(70 * gust)), (xx, yy), (xx + 120, yy + 18), 2)
+        pen.flush(surface, rect.topleft)
 
     def _render_chalkboard(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
         """Tutorial (Pigeon School): the map is drawn on a classroom chalkboard, with chalk
@@ -2666,25 +2773,162 @@ class NetworkGameUI:
     def _animate_volcano(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
         t = self.elapsed
         ox, oy = rect.topleft
-        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pen = _FxPen(rect.size)
         for k, (x, y, r) in enumerate(extra["pools"]):  # pools pulse, bubbles rise and pop
             pulse = 0.5 + 0.5 * math.sin(t * 1.6 + k)
-            pygame.draw.ellipse(layer, (255, 150, 60, int(40 + 40 * pulse)), (x - r * 1.5, y - r * 0.9, r * 3, r * 1.8))
+            pen.ellipse((255, 150, 60, int(40 + 40 * pulse)), (x - r * 1.5, y - r * 0.9, r * 3, r * 1.8))
             for j in range(3):
                 f = (t * 0.7 + j / 3 + k * 0.17) % 1.0
                 bx = x + math.sin(k * 3 + j * 2.1) * r * 0.6
-                pygame.draw.circle(layer, (255, 220, 130, int(220 * (1 - f))), (bx, y - f * 6), 2 + 4 * f, 2)
+                pen.circle((255, 220, 130, int(220 * (1 - f))), (bx, y - f * 6), 2 + 4 * f, 2)
         for k, (x, y, r) in enumerate(extra["vents"]):  # smoke curling up from the vents
             for j in range(5):
                 f = (t * 0.25 + j / 5 + k * 0.13) % 1.0
                 sx = x + math.sin(t * 0.8 + j + k) * 10 * f
-                pygame.draw.circle(layer, (90, 84, 90, int(120 * (1 - f))), (sx, y - r * 0.5 - f * 90), 6 + 16 * f)
+                pen.circle((90, 84, 90, int(120 * (1 - f))), (sx, y - r * 0.5 - f * 90), 6 + 16 * f)
         for x0, y0, speed, phase in extra["embers"]:  # embers drifting up
             y = (y0 - t * speed) % (rect.h + 20) - 10
             x = x0 + math.sin(t * 1.3 + phase) * 8
             a = int(160 + 90 * math.sin(t * 5 + phase))
-            pygame.draw.circle(layer, (255, 170, 70, max(0, min(255, a))), (x, y), 2)
-        surface.blit(layer, (ox, oy))
+            pen.circle((255, 170, 70, max(0, min(255, a))), (x, y), 2)
+        pen.flush(surface, (ox, oy))
+
+    # Comet Causeway's rainbow road: seven stripes, red at the top edge to violet at the bottom
+    SPACE_ROAD = [(240, 70, 96), (250, 150, 60), (250, 222, 80), (96, 212, 120),
+                  (70, 164, 240), (112, 100, 232), (190, 100, 232)]
+
+    def _render_space(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Level 8 (Comet Causeway): deep space. Soft nebulae, stars, ringed planets and
+        cratered moons, and a glowing rainbow ribbon road winding across the map (the
+        network rides on top of it). Stars twinkle, sparkles race along the road and the
+        odd shooting star streaks by."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"space-{w}x{h}")
+        clearance = self._backdrop_clearance(rect)
+
+        for y in range(h):  # inky blue at the top to deep purple at the bottom
+            pygame.draw.line(surf, lerp_colour((12, 10, 38), (38, 16, 66), y / max(1, h - 1)), (0, y), (w, y))
+        neb = pygame.Surface((w, h), pygame.SRCALPHA)
+        for _ in range(max(4, w * h // 220000)):  # nebulae: big soft clouds of colour
+            cx, cy, big = rng.uniform(0, w), rng.uniform(0, h), rng.uniform(140, 260)
+            col = rng.choice([(150, 70, 230), (60, 140, 230), (230, 80, 180), (70, 200, 200)])
+            for k in range(14, 0, -1):
+                pygame.draw.circle(neb, (*col, 7), (cx + rng.uniform(-30, 30), cy + rng.uniform(-20, 20)), big * k / 14)
+        surf.blit(neb, (0, 0))
+        for _ in range(w * h // 700):  # the starfield
+            x, y = int(rng.uniform(0, w)), int(rng.uniform(0, h))
+            b = rng.randint(110, 255)
+            if rng.random() < 0.12:
+                pygame.draw.circle(surf, (b, b, min(255, b + 20)), (x, y), 1)
+            else:
+                surf.set_at((x, y), (b, b, min(255, b + 30)))
+
+        # The rainbow road: a ribbon along a gentle S-curve, stripes offset along its normal
+        def road_y(x: float) -> float:
+            return h * 0.5 + math.sin(x * 0.0042 + 0.7) * h * 0.26 + math.sin(x * 0.013) * 14
+
+        sw = 8  # stripe width
+        centre, normals = [], []
+        for x in range(-30, w + 40, 10):
+            y = road_y(x)
+            dy = road_y(x + 1) - y
+            n = math.hypot(1, dy)
+            centre.append((x, y))
+            normals.append((-dy / n, 1 / n))
+        half = sw * len(self.SPACE_ROAD) / 2
+
+        def offset(d: float) -> list[tuple[float, float]]:
+            return [(x + nx * d, y + ny * d) for (x, y), (nx, ny) in zip(centre, normals)]
+
+        road = pygame.Surface((w, h), pygame.SRCALPHA)
+        for k in range(5, 0, -1):  # glow around it
+            pygame.draw.lines(road, (200, 160, 255, 10), False, centre, int(half * 2 + k * 12))
+        for i, col in enumerate(self.SPACE_ROAD):
+            pygame.draw.lines(road, (*col, 175), False, offset(-half + sw * (i + 0.5)), sw + 1)
+        for side in (-1, 1):  # bright rails along both edges
+            pygame.draw.lines(road, (255, 255, 255, 210), False, offset(side * (half + 1)), 3)
+        surf.blit(road, (0, 0))
+
+        def off_road(fp) -> bool:
+            return all(abs(cy - road_y(cx)) > half + 18 + cr for cx, cy, cr in fp)
+
+        taken: list = []
+        planets = self._scatter(rng, w, h, max(3, w * h // 160000), (22, 44), clearance, taken,
+                                lambda x, y, r: [(x, y, r + 4), (x - r * 1.25, y, r * 0.55), (x + r * 1.25, y, r * 0.55)],
+                                off_road)
+        moons = self._scatter(rng, w, h, max(6, w * h // 70000), (8, 16), clearance, taken,
+                              lambda x, y, r: [(x, y, r + 3)], off_road)
+
+        for k, (x, y, r) in enumerate(planets):
+            base = rng.choice([(236, 136, 90), (110, 170, 240), (230, 200, 120), (170, 110, 220), (110, 210, 170)])
+            ringed = k % 2 == 0
+            ring = pygame.Rect(0, 0, r * 3.2, r * 0.9)
+            ring.center = (x, y)
+            if ringed:  # the back half of the ring, behind the planet
+                pygame.draw.arc(surf, lerp_colour(base, (255, 255, 255), 0.4), ring, 0, math.pi, 4)
+            pygame.draw.circle(surf, OUTLINE, (x, y), r + 3)
+            pygame.draw.circle(surf, base, (x, y), r)
+            for b in range(-2, 3):  # bands across it
+                by = y + b * r * 0.32
+                bw = math.sqrt(max(0.0, r * r - (by - y) ** 2))
+                pygame.draw.line(surf, lerp_colour(base, (0, 0, 0), 0.14 if b % 2 else 0.0),
+                                 (x - bw + 2, by), (x + bw - 2, by), max(2, int(r * 0.14)))
+            pygame.draw.circle(surf, lerp_colour(base, (255, 255, 255), 0.45), (x - r * 0.35, y - r * 0.35), r * 0.28)
+            shade = pygame.Surface((r * 2 + 2, r * 2 + 2), pygame.SRCALPHA)  # night side
+            pygame.draw.circle(shade, (0, 0, 20, 90), (r + 1 + r * 0.45, r + 1 + r * 0.35), r)
+            mask = pygame.Surface((r * 2 + 2, r * 2 + 2), pygame.SRCALPHA)
+            pygame.draw.circle(mask, (255, 255, 255, 255), (r + 1, r + 1), r)
+            shade.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            surf.blit(shade, (x - r - 1, y - r - 1))
+            if ringed:  # the front half of the ring
+                pygame.draw.arc(surf, OUTLINE, ring.inflate(4, 4), math.pi, 2 * math.pi, 2)
+                pygame.draw.arc(surf, lerp_colour(base, (255, 255, 255), 0.55), ring, math.pi, 2 * math.pi, 5)
+        for x, y, r in moons:  # little cratered moons
+            pygame.draw.circle(surf, OUTLINE, (x, y), r + 2)
+            pygame.draw.circle(surf, (178, 176, 196), (x, y), r)
+            for _ in range(3):
+                pygame.draw.circle(surf, (140, 138, 160),
+                                   (x + rng.uniform(-r * 0.5, r * 0.5), y + rng.uniform(-r * 0.5, r * 0.5)),
+                                   max(1, r * rng.uniform(0.15, 0.3)))
+            pygame.draw.circle(surf, (214, 212, 230), (x - r * 0.35, y - r * 0.4), max(1, r * 0.22))
+
+        twinkle = [(rng.uniform(0, w), rng.uniform(0, h), rng.uniform(0, 6.28), rng.uniform(1.5, 3.5))
+                   for _ in range(max(40, w * h // 16000))]
+        return surf, {"twinkle": twinkle, "centre": centre, "normals": normals, "half": half,
+                      "seed": rng.random() * 100}
+
+    def _animate_space(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        t = self.elapsed
+        pen = _FxPen(rect.size)
+        for x, y, phase, size in extra["twinkle"]:  # twinkling stars: a little cross that pulses
+            a = 0.5 + 0.5 * math.sin(t * 2.2 + phase)
+            col = (255, 255, 255, int(60 + 180 * a))
+            r = size * (0.6 + 0.6 * a)
+            pen.line(col, (x - r, y), (x + r, y), 1)
+            pen.line(col, (x, y - r), (x, y + r), 1)
+        centre, normals, half = extra["centre"], extra["normals"], extra["half"]
+        n = len(centre)
+        for k in range(22):  # sparkles racing along the rainbow road
+            u = (t * 0.06 + k / 22) % 1.0
+            i = min(n - 1, int(u * n))
+            (x, y), (nx, ny) = centre[i], normals[i]
+            lane = math.sin(k * 2.7) * half * 0.8
+            px, py = x + nx * lane, y + ny * lane
+            pen.circle((255, 255, 255, 220), (px, py), 2)
+            pen.circle((255, 255, 255, 60), (px, py), 6)
+        period = 7.0  # a shooting star every few seconds
+        cycle = (t + extra["seed"]) % period
+        if cycle < 1.0:
+            r = random.Random(int((t + extra["seed"]) // period))
+            x0, y0 = r.uniform(rect.w * 0.1, rect.w * 0.9), r.uniform(0, rect.h * 0.4)
+            f = cycle
+            hx, hy = x0 + f * 420, y0 + f * 160
+            for j in range(12):
+                g = j / 12
+                pen.line((255, 255, 255, int(200 * (1 - g) * (1 - f * 0.6))),
+                                 (hx - g * 90, hy - g * 34), (hx - (g + 0.09) * 90, hy - (g + 0.09) * 34), 3)
+        pen.flush(surface, rect.topleft)
 
     def _render_storm(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
         """Level 3: a dark, rain-lashed town green with puddles, pines and street lamps."""
@@ -2751,18 +2995,16 @@ class NetworkGameUI:
             phase = (t * 0.9 + k * 0.37) % 1.0
             ring = pr.inflate(-pr.w * (1 - phase) * 0.8, -pr.h * (1 - phase) * 0.8).move(rect.topleft)
             pygame.draw.ellipse(surface, lerp_colour((180, 210, 230), (90, 122, 142), phase), ring, 1)
-        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pen = _FxPen(rect.size)
         for x0, y0, speed, length in extra["rain"]:
             y = (y0 + t * speed) % (rect.h + 40) - 20
             x = (x0 - t * speed * 0.25) % (rect.w + 40) - 20
-            pygame.draw.line(layer, (200, 222, 240, 120), (x, y), (x - length * 0.25, y - length), 1)
-        surface.blit(layer, rect.topleft)
+            pen.line((200, 222, 240, 120), (x, y), (x - length * 0.25, y - length), 1)
+        pen.flush(surface, rect.topleft)
         # Lightning: a double flicker every ~9 seconds
         cycle = (t + extra["seed"]) % 9.0
         if cycle < 0.08 or 0.16 < cycle < 0.22:
-            flash = pygame.Surface(rect.size, pygame.SRCALPHA)
-            flash.fill((235, 240, 255, 70))
-            surface.blit(flash, rect.topleft)
+            surface.blit(flat_overlay(rect.size, (235, 240, 255), 70), rect.topleft)
 
     @staticmethod
     def _clear_box(clearance, x: float, y: float, bw: float, bh: float) -> float:
@@ -3067,16 +3309,16 @@ class NetworkGameUI:
         # Lighthouse beam sweeping round (soft, under everything else)
         if extra["lighthouse"] is not None:
             lx, ly = ox + extra["lighthouse"][0], oy + extra["lighthouse"][1]
-            layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+            pen = _FxPen(rect.size)
             reach = math.hypot(rect.w, rect.h)
             a = t * 0.6
             for spread, alpha in ((0.17, 34), (0.08, 44)):
                 pts = [(lx - ox, ly - oy),
                        (lx - ox + math.cos(a - spread) * reach, ly - oy + math.sin(a - spread) * reach),
                        (lx - ox + math.cos(a + spread) * reach, ly - oy + math.sin(a + spread) * reach)]
-                pygame.draw.polygon(layer, (255, 240, 190, alpha), pts)
-            pygame.draw.circle(layer, (255, 236, 160, 70), (lx - ox, ly - oy), 22)
-            surface.blit(layer, rect.topleft)
+                pen.polygon((255, 240, 190, alpha), pts)
+            pen.circle((255, 236, 160, 70), (lx - ox, ly - oy), 22)
+            pen.flush(surface, rect.topleft)
         # Ripple rings round everything poking out of the water
         for k, (x, y, r) in enumerate(extra["rings"]):
             phase = (t * 0.5 + k * 0.29) % 1.0
@@ -3219,12 +3461,12 @@ class NetworkGameUI:
         t = self.elapsed
         ox, oy = rect.topleft
         w, h = rect.size
-        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pen = _FxPen(rect.size)
         for x0, y, cw, speed in extra["clouds"]:  # storm clouds drifting
             x = (x0 + t * speed) % (w + cw * 2) - cw
             for dx, dy, r in ((0, 0, 0.5), (-0.35, 0.12, 0.36), (0.35, 0.1, 0.4), (0.12, -0.12, 0.34)):
-                pygame.draw.circle(layer, (40, 34, 70, 150), (x + dx * cw, y + dy * cw), r * cw)
-        surface.blit(layer, rect.topleft)
+                pen.circle((40, 34, 70, 150), (x + dx * cw, y + dy * cw), r * cw)
+        pen.flush(surface, rect.topleft)
         hy = extra["hy"]
         for k in range(18):  # swell rolling in
             y = hy + 10 + ((k * 37 + t * 14) % (h * 0.26))
@@ -3635,7 +3877,7 @@ class NetworkGameUI:
         if not cat_edges:
             return
         pulse = 0.5 + 0.5 * math.sin(self.elapsed * 6)
-        layer = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        pen = _FxPen(surface.get_size())
         for edge in cat_edges:
             ax, ay = self.node_pos(edge.node_a, vp)
             bx, by = self.node_pos(edge.node_b, vp)
@@ -3646,18 +3888,18 @@ class NetworkGameUI:
             a0, b0 = (ax + ux * 30, ay + uy * 30), (bx - ux * 30, by - uy * 30)  # clear of the people
             band = [(a0[0] + nx * half, a0[1] + ny * half), (b0[0] + nx * half, b0[1] + ny * half),
                     (b0[0] - nx * half, b0[1] - ny * half), (a0[0] - nx * half, a0[1] - ny * half)]
-            pygame.draw.polygon(layer, (255, 70, 60, int(70 + 60 * pulse)), band)
+            pen.polygon((255, 70, 60, int(70 + 60 * pulse)), band)
             d = (self.elapsed * 30) % 22  # hazard stripes marching across the band
             while d < length - 70:
                 cx, cy = a0[0] + ux * d, a0[1] + uy * d
-                pygame.draw.line(layer, (255, 230, 220, int(90 + 60 * pulse)),
+                pen.line((255, 230, 220, int(90 + 60 * pulse)),
                                  (cx + nx * half, cy + ny * half),
                                  (cx + ux * 10 - nx * half, cy + uy * 10 - ny * half), 3)
                 d += 22
             for side in (1, -1):
-                pygame.draw.line(layer, (*EDGE_CAT_GLOW, 255), (a0[0] + nx * half * side, a0[1] + ny * half * side),
+                pen.line((*EDGE_CAT_GLOW, 255), (a0[0] + nx * half * side, a0[1] + ny * half * side),
                                  (b0[0] + nx * half * side, b0[1] + ny * half * side), 3)
-        surface.blit(layer, (0, 0))
+        pen.flush(surface, (0, 0))
 
     def _draw_node(self, surface, viewport, node: Node, is_valid_next: bool) -> None:
         cx, cy = self.node_pos(node, viewport)
@@ -4122,9 +4364,7 @@ class NetworkGameUI:
 
     def _draw_game_over(self, surface, size, btns, mouse_pos) -> None:
         w, h = size
-        shade = pygame.Surface(size, pygame.SRCALPHA)
-        shade.fill((10, 16, 26, 170))
-        surface.blit(shade, (0, 0))
+        surface.blit(flat_overlay(size, (10, 16, 26), 170), (0, 0))
 
         if not self._confetti_spawned:
             self._confetti_spawned = True
