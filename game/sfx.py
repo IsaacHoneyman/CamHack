@@ -221,6 +221,53 @@ class Sfx:
             return self._tone(0.13, f, f * 0.97, partials=((1, 1.0, 1.0), (2, 0.3, 0.5), (3, 0.1, 0.3)), tau=0.06)
         self.sounds["fail"] = self._make(self._norm(bonk(330) + self._gap(0.02) + bonk(247)), 0.22)
 
+        # A level's people landing on their spots one hop at a time: a rising pentatonic
+        # run of soft wooden plinks (land0 = next to You ... land5 = furthest)
+        for k, f in enumerate((523, 587, 659, 784, 880, 1047)):
+            plink = self._tone(0.16, f, f, partials=((1, 1.0, 1.0), (3.0, 0.22, 0.25), (6.2, 0.06, 0.12)),
+                               tau=0.05)
+            thud = [x * 0.5 for x in self._noise(0.03, 0.75, 0.01, rnd)]
+            self.sounds[f"land{k}"] = self._make(self._norm(self._mix(plink, thud)), 0.13)
+
+        # Win card: each earned star rings a bell, a step higher each time; a missed one is a
+        # soft wooden knock. A new best time is stamped on with a thump and a paper slap.
+        for k, f in enumerate((1319, 1568, 2093)):
+            bell = self._tone(0.7, f, f, partials=((1, 1.0, 1.0), (2.76, 0.35, 0.45), (5.4, 0.18, 0.25),
+                                                   (8.9, 0.07, 0.15)), tau=0.28, attack=0.002)
+            shimmer = self._gap(0.05) + [x * 0.3 for x in self._marimba(f * 2, 0.25)]
+            self.sounds[f"star{k}"] = self._make(self._norm(self._mix(bell, shimmer)), 0.22 + 0.03 * k)
+        self.sounds["star_miss"] = self._make(self._norm(
+            self._tone(0.18, 196, 180, partials=((1, 1.0, 1.0), (2.3, 0.3, 0.4)), tau=0.05)), 0.16)
+        thump = self._tone(0.22, 110, 55, partials=((1, 1.0, 1.0), (2, 0.4, 0.5)), tau=0.06)
+        slap = self._noise(0.09, 0.3, 0.02, rnd)
+        self.sounds["stamp"] = self._make(self._norm(self._mix(thump, slap)), 0.4)
+        # Fireworks (3-star wins and the finale): a soft thump, then a crackle of sparks
+        boom = self._tone(0.25, 90, 50, partials=((1, 1.0, 1.0),), tau=0.07)
+        crack = self._noise(0.12, 0.2, 0.03, rnd)
+        sparkles: list[float] = []
+        for _ in range(9):
+            sparkles += self._gap(rnd.uniform(0.01, 0.05)) + [x * rnd.uniform(0.2, 0.5) for x in
+                                                               self._noise(0.012, 0.1, 0.004, rnd)]
+        self.sounds["firework"] = self._make(self._norm(self._mix(boom, crack, self._gap(0.1) + sparkles)), 0.2)
+        # The finishing time counting up: a tiny dry tick
+        self.sounds["count"] = self._make(self._norm(
+            self._tone(0.03, 2400, 2200, partials=((1, 1.0, 1.0),), tau=0.006)), 0.06)
+
+        # Screen change (the cloud wipe): a breathy whoosh that swells and fades, with a
+        # flutter of wings riding on it
+        n = int(self.rate * 0.62)
+        air, last, slow = [], 0.0, 0.0
+        for i in range(n):
+            u = i / n
+            smooth = 0.86 - 0.3 * math.sin(u * math.pi)  # brighter in the middle of the sweep
+            last = last * smooth + rnd.uniform(-1, 1) * (1 - smooth)
+            slow = slow * 0.995 + last * 0.005
+            air.append((last - slow) * math.sin(u * math.pi) ** 1.6)
+        wings: list[float] = []
+        for k in range(5):
+            wings += self._gap(0.05) + [x * 0.5 for x in self._noise(0.04, 0.55, 0.012, rnd)]
+        self.sounds["whoosh"] = self._make(self._norm(self._mix(air, self._gap(0.1) + wings)), 0.2)
+
         # Win fanfare: kept
         fan = self._notes([523, 659, 784], 0.11) + self._mix(
             self._sweep(0.6, 1047, 1047, release=0.7),

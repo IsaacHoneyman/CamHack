@@ -157,16 +157,36 @@ def _scored_levels(ui) -> list:
     return ui._scored_levels_cache
 
 
+def _level_birds(ui) -> list[str]:
+    """Each scored level's messenger bird (shown on its row), built once."""
+    if getattr(ui, "_level_birds_cache", None) is None:
+        ui._level_birds_cache = [make().bird for make in ui.levels[ui._first_real_level():]]
+    return ui._level_birds_cache
+
+
 RUN_BOX = 92  # the big best-total number at the top of the best-times card
+LOGO_TEXT = "Pigeon Loss"
+LOGO_DONE = 1.35  # seconds into the title's entrance when the last letter has landed
 
 
 def _title_layout(ui, w: int, h: int) -> tuple[int, int, pygame.Rect, int]:
-    """(title y, tagline y, best-times card, buttons y): stacked so it all fits any screen."""
+    """(title y, tagline y, best-times card, buttons y): stacked so it all fits any screen
+    (on short ones, e.g. 1366x768 laptops, it all moves up so the hint line stays on screen)."""
     title_y = int(h * 0.19)
     tag_y = title_y + int(h * 0.11)
     rows = len(_scored_levels(ui))
     card = pygame.Rect(0, 0, 560, RUN_BOX + 46 + rows * 30 + 10)
     card.midtop = (w // 2, tag_y + 26)
+    over = card.bottom + 28 + 58 + 44 - h  # buttons and the hint line under the card
+    if over > 0:
+        lift = min(over, title_y - 92)
+        title_y -= lift
+        tag_y -= lift
+        card.y -= lift
+        if over > lift:  # still too tall: tuck the tagline closer under the logo
+            squeeze = min(over - lift, int(h * 0.11) - 62)
+            tag_y -= squeeze
+            card.y -= squeeze
     return title_y, tag_y, card, card.bottom + 28
 
 
@@ -182,12 +202,49 @@ def title_buttons(ui, size: tuple[int, int]) -> dict:
     m = _ui_mod()
     w, h = size
     y = _title_layout(ui, w, h)[3]
-    bw, gap = 210, 18  # levels start from their rows in the best-times card
-    x = w // 2 - (2 * bw + gap) // 2
+    bw, gap = 196, 16  # levels start from their rows in the best-times card
+    x = w // 2 - (4 * bw + 3 * gap) // 2
     return {
         "tutorial": m.Button(pygame.Rect(x, y, bw, 58), "Tutorial", True, m.ACCENT_BLUE),
-        "credits": m.Button(pygame.Rect(x + bw + gap, y, bw, 58), "Credits", True, m.ACCENT_AMBER),
+        "daily": m.Button(pygame.Rect(x + bw + gap, y, bw, 58), "Daily Flight", True, m.ACCENT_GREEN),
+        "random": m.Button(pygame.Rect(x + 2 * (bw + gap), y, bw, 58), "Random Flight", True, (178, 108, 255)),
+        "credits": m.Button(pygame.Rect(x + 3 * (bw + gap), y, bw, 58), "Credits", True, m.ACCENT_AMBER),
     }
+
+
+def _small_badge(ui, surface: pygame.Surface, button: pygame.Rect, text: str, fill) -> None:
+    """A little bobbing pill over a title button."""
+    m = _ui_mod()
+    t = ui.font_badge.render(text, True, m.OUTLINE)
+    pill = t.get_rect(center=(button.centerx, button.y - 12)).inflate(14, 6)
+    pill.move_ip(0, int(math.sin(ui.elapsed * 3 + 1.5) * 2))
+    pygame.draw.rect(surface, m.PANEL_SHADOW, pill.move(0, 2), border_radius=8)
+    pygame.draw.rect(surface, fill, pill, border_radius=8)
+    pygame.draw.rect(surface, m.OUTLINE, pill, width=2, border_radius=8)
+    surface.blit(t, t.get_rect(center=pill.center))
+
+
+def _daily_badge(ui, surface: pygame.Surface, button: pygame.Rect, ta: float) -> None:
+    """Over the Daily Flight button: today's date and your best on today's map (or NEW!)."""
+    m = _ui_mod()
+    builder = ui.daily_builder()
+    day = builder.day
+    rec = ui.records.levels.get(f"daily-{day.isoformat()}")
+    if rec is not None and builder.done:
+        stars = 3 if rec["ticks"] <= builder.par else 2 if rec["ticks"] <= builder.par * 1.5 else 1
+        text = f"{day.strftime('%b').upper()} {day.day}  ·  BEST {rec['ticks']}  " + "\u2605" * stars
+        fill = m.ACCENT_CYAN
+    else:
+        text = f"{day.strftime('%b').upper()} {day.day}  ·  NEW MAP TODAY!"
+        fill = m.ACCENT_AMBER
+    t = ui.font_badge.render(text, True, m.OUTLINE)
+    pill = t.get_rect(center=(button.centerx, button.y - 12)).inflate(14, 6)
+    bob = int(math.sin(ui.elapsed * 3) * 2)
+    pill.move_ip(0, bob)
+    pygame.draw.rect(surface, m.PANEL_SHADOW, pill.move(0, 2), border_radius=8)
+    pygame.draw.rect(surface, fill, pill, border_radius=8)
+    pygame.draw.rect(surface, m.OUTLINE, pill, width=2, border_radius=8)
+    surface.blit(t, t.get_rect(center=pill.center))
 
 
 def title_settings_button(ui, size: tuple[int, int]):
@@ -218,6 +275,174 @@ def _title_art(ui, angle: float, w: int) -> pygame.Surface:
     return cache[key]
 
 
+def _logo_letters(ui, w: int) -> tuple[list[tuple[pygame.Surface, int]], int, int]:
+    """The logo as separate letters for its entrance: ([(letter art, x offset)], whole width,
+    height), at the same size as `_title_art`. Built once per screen width."""
+    cache = ui.__dict__.setdefault("_title_art_cache", {})
+    key = ("letters", w)
+    if key not in cache:
+        m = _ui_mod()
+        whole = _title_art(ui, 0.0, w)
+        base_w = _outlined(ui._big_font, LOGO_TEXT, m.ACCENT_AMBER, m.OUTLINE, 5).get_width()
+        scale = whole.get_width() / base_w
+        letters = []
+        for i, ch in enumerate(LOGO_TEXT):
+            if ch == " ":
+                continue
+            art = _outlined(ui._big_font, ch, m.ACCENT_AMBER, m.OUTLINE, 5)
+            if scale != 1.0:
+                art = pygame.transform.rotozoom(art, 0, scale)
+            letters.append((art, int(ui._big_font.size(LOGO_TEXT[:i])[0] * scale)))
+        cache[key] = (letters, whole.get_width(), whole.get_height())
+    return cache[key]
+
+
+_ROW_BIRDS: dict = {}
+
+
+def _row_bird(ui, species: str, frame: int) -> pygame.Surface:
+    """A level's messenger bird at row size (scaled once and kept)."""
+    key = (species, frame)
+    if key not in _ROW_BIRDS:
+        bird = ui.sprites.get_pigeon(False, frame, True, species)
+        _ROW_BIRDS[key] = pygame.transform.smoothscale(bird, (bird.get_width() * 3 // 5, bird.get_height() * 3 // 5))
+    return _ROW_BIRDS[key]
+
+
+# The level preview's map colours, per backdrop (Level.theme): (ground, accent)
+PREVIEW_COLOURS = {
+    0: ((104, 178, 92), (78, 146, 74)), 1: ((236, 210, 152), (64, 156, 206)), 2: ((60, 90, 76), (44, 68, 60)),
+    3: ((96, 116, 138), (70, 88, 108)), 4: ((84, 126, 164), (238, 150, 96)), 5: ((222, 232, 246), (180, 200, 228)),
+    6: ((44, 82, 64), (34, 66, 52)), 7: ((60, 42, 46), (232, 98, 44)), 8: ((38, 24, 66), (120, 86, 200)),
+}
+PREVIEW_W = 340
+
+
+def _level_preview(ui, index: int, width: int = PREVIEW_W) -> pygame.Surface:
+    """A card for the hovered level on the title: a little map of its network on its
+    backdrop's colours, its tagline, size and par, and your best. Built once per level."""
+    cache = ui.__dict__.setdefault("_preview_cache", {})
+    rec = ui.records.levels.get(_scored_levels(ui)[index - ui._first_real_level()][0])  # (no level built per frame)
+    key = (index, rec["ticks"] if rec else None, width)
+    if key in cache:
+        return cache[key]
+    m = _ui_mod()
+    lvl = ui.levels[index]()
+    pad = 14
+    map_r = pygame.Rect(pad, pad, width - 2 * pad, int(176 * width / PREVIEW_W))
+    body_w = width - 2 * pad
+    # text first, to know the card's height
+    small, _, big = lvl.name.partition(": ")
+    title = ui.font_tut_title.render(big or lvl.name, True, m.TEXT_PRIMARY)
+    words, lines, line = lvl.tagline.split(), [], ""
+    for word in words:
+        cand = f"{line} {word}".strip()
+        if ui.font_body.size(cand)[0] <= body_w:
+            line = cand
+        else:
+            lines.append(line)
+            line = word
+    lines.append(line)
+    hqs = len(lvl.dests)
+    facts = (f"{lvl.num_packets} messages  ·  {len(lvl.graph.nodes)} people  ·  "
+             f"{hqs} HQ{'s' if hqs != 1 else ''}  ·  {lvl.route_limit} routes")
+    h = map_r.bottom + 10 + 12 + title.get_height() + 4 + len(lines) * (ui.font_body.get_linesize() + 1) + 6 + 20 + 36
+    card = pygame.Surface((width, h + 6), pygame.SRCALPHA)
+    box = pygame.Rect(0, 0, width, h)
+    m.draw_cartoon_panel(card, box, bg=m.PANEL_BG, radius=16, shadow_offset=5)
+    pygame.draw.rect(card, m.ACCENT_GREEN, box.inflate(-6, -6), width=3, border_radius=13)
+
+    # the little map
+    ground, accent = PREVIEW_COLOURS.get(lvl.theme, PREVIEW_COLOURS[0])
+    pygame.draw.rect(card, ground, map_r, border_radius=10)
+    rng = __import__("random").Random(lvl.key)
+    if lvl.theme in (1,):  # the sea along the top
+        pygame.draw.rect(card, accent, (map_r.x, map_r.y, map_r.w, 22), border_top_left_radius=10,
+                         border_top_right_radius=10)
+    elif lvl.theme == 4:  # sunset sky over the flood
+        pygame.draw.rect(card, accent, (map_r.x, map_r.y, map_r.w, 26), border_top_left_radius=10,
+                         border_top_right_radius=10)
+    for _ in range(36 if lvl.theme in (5, 8) else 14):  # snow / stars / tufts: small, so never mistaken for people
+        x, y = rng.uniform(map_r.x + 6, map_r.right - 6), rng.uniform(map_r.y + 30, map_r.bottom - 6)
+        if lvl.theme in (5, 8):
+            pygame.draw.circle(card, (255, 255, 255), (int(x), int(y)), 1)
+        elif lvl.theme not in (1, 4, 7):
+            pygame.draw.circle(card, accent, (int(x), int(y)), rng.randint(3, 6))
+    if lvl.theme == 7:  # glowing cracks in the rock
+        for _ in range(7):
+            x, y = rng.uniform(map_r.x + 10, map_r.right - 40), rng.uniform(map_r.y + 10, map_r.bottom - 10)
+            pygame.draw.line(card, (150, 60, 40), (x, y), (x + rng.uniform(14, 30), y + rng.uniform(-8, 8)), 2)
+    xs = [n.x for n in lvl.graph.nodes.values()]
+    ys = [n.y for n in lvl.graph.nodes.values()]
+    inner = map_r.inflate(-36, -34)
+
+    def at(node):
+        return (inner.x + (node.x - min(xs)) / max(1, max(xs) - min(xs)) * inner.w,
+                inner.y + (node.y - min(ys)) / max(1, max(ys) - min(ys)) * inner.h)
+    for e in lvl.graph.edges:
+        a, b = at(e.node_a), at(e.node_b)
+        pygame.draw.line(card, m.OUTLINE, a, b, 2 + e.capacity + 2)
+        pygame.draw.line(card, (226, 238, 252), a, b, 1 + e.capacity)
+    for n in lvl.graph.nodes.values():
+        x, y = at(n)
+        col, r = ((m.ACCENT_GREEN, 8) if n is lvl.source else (m.ACCENT_AMBER, 8) if n in lvl.dests
+                  else ((255, 255, 255), 5))
+        pygame.draw.circle(card, m.OUTLINE, (int(x), int(y)), r + 2)
+        pygame.draw.circle(card, col, (int(x), int(y)), r)
+    for n, tag in [(lvl.source, "You")] + [(d, "HQ") for d in lvl.dests]:
+        x, y = at(n)
+        t = ui.font_badge.render(tag, True, m.OUTLINE)
+        pill = t.get_rect(midtop=(int(x), int(y) + 11)).inflate(8, 2)
+        pygame.draw.rect(card, (255, 252, 236), pill, border_radius=5)
+        pygame.draw.rect(card, m.OUTLINE, pill, width=1, border_radius=5)
+        card.blit(t, t.get_rect(center=pill.center))
+    pygame.draw.rect(card, m.OUTLINE, map_r, width=2, border_radius=10)
+    bird = _row_bird(ui, lvl.bird, 0)
+    card.blit(bird, bird.get_rect(topleft=(map_r.x + 6, map_r.y + 5)))
+
+    # the words
+    y = map_r.bottom + 10
+    card.blit(ui.font_badge.render(small.upper(), True, m.ACCENT_AMBER), (pad, y))
+    y += 12
+    card.blit(title, (pad, y))
+    y += title.get_height() + 4
+    for line in lines:
+        card.blit(ui.font_body.render(line, True, m.TEXT_MUTED), (pad, y))
+        y += ui.font_body.get_linesize() + 1
+    y += 6
+    card.blit(ui.font_small.render(facts, True, m.TEXT_DIM), (pad, y))
+    y += 20
+    par = lvl.par_ticks
+    best = (f"Best {rec['ticks']} ticks  ·  par {par}" if rec else f"Not finished yet  ·  par {par} ticks")
+    card.blit(ui.font_heading.render(best, True, m.ACCENT_CYAN if rec else m.TEXT_PRIMARY), (pad, y + 4))
+    play = ui.font_heading.render("Click to play  ▶", True, m.ACCENT_GREEN)
+    if ui.font_heading.size(best)[0] + play.get_width() + 14 <= body_w:  # (if there's room)
+        card.blit(play, play.get_rect(topright=(width - pad, y + 4)))
+    cache[key] = card
+    return card
+
+
+def _draw_preview(ui, surface: pygame.Surface, card_rect: pygame.Rect, hovered: int | None) -> None:
+    """The hovered level's preview card, to the right of the best-times card (narrower on
+    small screens, left out if there's no room); it slides in when a new row is hovered."""
+    w, h = surface.get_size()
+    if hovered is None:
+        ui._preview_at = None
+        return
+    index = ui._first_real_level() + hovered
+    if getattr(ui, "_preview_at", None) is None or ui._preview_at[0] != index:
+        ui._preview_at = (index, ui.elapsed)
+    room = min(w - 16 - card_rect.right - 24, card_rect.x - 24 - 16)
+    if room < 250:
+        return  # no room on this screen
+    width = min(PREVIEW_W, room)
+    art = _level_preview(ui, index, width)
+    x, side = card_rect.right + 24, 1
+    k = _ui_mod().ease_out_back((ui.elapsed - ui._preview_at[1]) / 0.25)
+    y = max(12, min(h - art.get_height() - 12, card_rect.y + 40))
+    surface.blit(art, (int(x + side * (1 - k) * 40), y))
+
+
 def draw_title(ui, surface: pygame.Surface) -> None:
     m = _ui_mod()
     w, h = surface.get_size()
@@ -225,15 +450,32 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     _shade(surface, 40)
     _flying_birds(ui, surface)
     title_y, tag_y, card, btn_y = _title_layout(ui, w, h)
+    ta = ui.elapsed - getattr(ui, "title_since", -99.0)  # how far into the title's entrance
 
-    bob = math.sin(ui.elapsed * 1.6) * 6
-    title = _title_art(ui, math.sin(ui.elapsed * 0.9) * 1.5, w)
-    surface.blit(title, title.get_rect(center=(w // 2, int(title_y + bob))))
+    settle = max(0.0, min(1.0, (ta - LOGO_DONE) / 1.0))  # the logo's sway eases in once it's built
+    bob = math.sin(ui.elapsed * 1.6) * 6 * settle
+    if ta < LOGO_DONE:  # entrance: the letters drop in one by one, bouncing
+        letters, lw, lh = _logo_letters(ui, w)
+        left, top = w // 2 - lw // 2, int(title_y - lh / 2)
+        for i, (art, x) in enumerate(letters):
+            k = (ta - 0.08 - i * 0.07) / 0.5
+            if k <= 0:
+                continue
+            drop = (1 - m.ease_out_bounce(k)) * (top + lh + 40)
+            surface.blit(art, (left + x, int(top - drop)))
+    else:
+        title = _title_art(ui, math.sin(ui.elapsed * 0.9) * 1.5 * settle, w)
+        surface.blit(title, title.get_rect(center=(w // 2, int(title_y + bob))))
     tag = _outlined(ui.font_title, "A tsunami wrecked the internet. Keep the messages flying by pigeon.",
                     m.TEXT_PRIMARY, m.OUTLINE, 2)
-    surface.blit(tag, tag.get_rect(center=(w // 2, tag_y)))
+    if ta > 0.75:
+        if ta < 1.1:
+            tag.set_alpha(int(255 * (ta - 0.75) / 0.35))
+        surface.blit(tag, tag.get_rect(center=(w // 2, tag_y)))
 
     # Best times: the fewest ticks each level has been finished in on this PC
+    card_off = int((1 - m.ease_out_back((ta - 0.3) / 0.55)) * (h - card.y + 40))  # springs up from below
+    card = card.move(0, card_off)
     m.draw_cartoon_panel(surface, card, bg=m.PANEL_BG, radius=16, shadow_offset=5)
     pygame.draw.rect(surface, m.ACCENT_AMBER, card.inflate(-6, -6), width=3, border_radius=13)
     # The big one: your best times on every level added up (from any sessions)
@@ -257,32 +499,69 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     y = card.y + RUN_BOX + 42
     mouse = pygame.mouse.get_pos()
     rows = _level_rows(ui, w, h)
-    for (key, name, par), (_, row) in zip(_scored_levels(ui), rows):
-        if row.collidepoint(mouse):  # hovered: light it up, with a play arrow
+    hovered = None
+    next_up = next((k for k, (key, _, _) in enumerate(_scored_levels(ui)) if key not in ui.records.levels), None)
+    old_clip = surface.get_clip()
+    surface.set_clip(card.inflate(-6, -6).clip(old_clip) if old_clip else card.inflate(-6, -6))
+    for k, ((key, name, par), (_, row), bird) in enumerate(zip(_scored_levels(ui), rows, _level_birds(ui))):
+        slide = int((1 - m.ease_out_back((ta - 0.62 - k * 0.05) / 0.4)) * -(card.w + 40))  # rows slide in
+        row = row.move(slide, card_off)
+        x0 = card.x + slide
+        if row.collidepoint(mouse) and card_off == 0 and not ui.settings_open:  # hovered: light it up
+            hovered = k
             pygame.draw.rect(surface, (52, 76, 112), row, border_radius=8)
             pygame.draw.rect(surface, m.ACCENT_GREEN, row, width=2, border_radius=8)
-            arrow = ui.font_body.render("▶", True, m.ACCENT_GREEN)
-            surface.blit(arrow, arrow.get_rect(midleft=(row.x + 4, row.centery)))
+        # the level's messenger bird, flapping when its row is hovered (a play arrow beside it)
+        frame = int(ui.elapsed * 12) % 3 if hovered == k else 1
+        icon = _row_bird(ui, bird, frame)
+        surface.blit(icon, icon.get_rect(center=(x0 + 26, y + 12 + (math.sin(ui.elapsed * 8) * 2 if hovered == k else 0))))
         rec = ui.records.levels.get(key)
         number, _, title_text = name.partition(": ")
-        surface.blit(ui.font_body.render(number.replace("Level ", "Level  "), True, m.TEXT_DIM), (card.x + 32, y + 4))
-        surface.blit(ui.font_title.render(title_text or name, True, m.TEXT_PRIMARY), (card.x + 110, y))
+        surface.blit(ui.font_body.render(number.replace("Level ", "Level  "), True,
+                                         m.ACCENT_GREEN if hovered == k else m.TEXT_DIM), (x0 + 46, y + 4))
+        surface.blit(ui.font_title.render(title_text or name, True, m.TEXT_PRIMARY), (x0 + 116, y))
         # Stars: earned ones lit, the rest empty (a level not finished yet shows 0 of 3)
         stars = 0 if rec is None else 3 if rec["ticks"] <= par else 2 if rec["ticks"] <= par * 1.5 else 1
-        for k in range(3):
-            m.draw_fancy_star(surface, (card.right - 70 + k * 22, y + 12), 10, k < stars)
-        if rec is None:
+        for j in range(3):
+            m.draw_fancy_star(surface, (card.right + slide - 70 + j * 22, y + 12), 10, j < stars)
+        if rec is None and k == next_up:  # the first level not finished yet: where to go next
+            t = ui.font_badge.render("PLAY NEXT  \u25b6", True, m.OUTLINE)
+            pill = t.get_rect(midright=(card.right + slide - 98, y + 12)).inflate(12, 6)
+            pill.inflate_ip(int(4 * (0.5 + 0.5 * math.sin(ui.elapsed * 5))), 0)
+            pygame.draw.rect(surface, m.ACCENT_GREEN, pill, border_radius=8)
+            pygame.draw.rect(surface, m.OUTLINE, pill, width=2, border_radius=8)
+            surface.blit(t, t.get_rect(center=pill.center))
+            t = None
+        elif rec is None:
             t = ui.font_body.render("not finished yet", True, m.TEXT_DIM)
         else:
             t = ui.font_title.render(f"{rec['ticks']} ticks", True, (255, 255, 255))
-        surface.blit(t, t.get_rect(midright=(card.right - 96, y + 12)))
+        if t is not None:
+            surface.blit(t, t.get_rect(midright=(card.right + slide - 96, y + 12)))
         y += 30
+    surface.set_clip(old_clip)
+    if hovered is not None and hovered != getattr(ui, "_title_hover", None):
+        ui.sfx.play("count", 2.5)  # a soft tick as the pointer moves onto a row
+    ui._title_hover = hovered
+    _draw_preview(ui, surface, card, hovered)
 
     btns = title_buttons(ui, (w, h))
-    for b in btns.values():
+    for k, b in enumerate(btns.values()):
+        pop = m.ease_out_back((ta - 0.95 - k * 0.08) / 0.35)
+        if pop <= 0.01:
+            continue
+        if pop < 1:  # popping in
+            b = m.Button(b.rect.move(0, int((1 - pop) * 60)), b.label, b.enabled, b.accent)
         b.draw(surface, ui.font_title, b.rect.collidepoint(mouse))
+        if k == 1 and pop >= 1:
+            _daily_badge(ui, surface, b.rect, ta)
+        if k == 2 and pop >= 1:
+            _small_badge(ui, surface, b.rect, "A NEW MAP EVERY TIME", (204, 170, 255))
+    if ta < 1.2:
+        return  # the hint and Settings arrive with the buttons
     quit_hint = "" if sys.platform == "emscripten" else "   ·   Esc quit"  # a browser tab can't quit
-    hint = ui.font_body.render("Click a level above to play it   ·   T tutorial   ·   C credits" + quit_hint,
+    hint = ui.font_body.render("Click a level above to play it   ·   T tutorial   ·   D daily flight   ·   "
+                               "R random map   ·   C credits" + quit_hint,
                                True, m.TEXT_MUTED)
     surface.blit(hint, hint.get_rect(center=(w // 2, btn_y + 88)))
 
@@ -328,19 +607,27 @@ def title_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
         for index, row in _level_rows(ui, *size):  # a level row: play that level
             if row.collidepoint(event.pos):
                 ui.sfx.play("click")
-                ui.start_level(index)
+                ui.play_level(index)
                 return
     elif event.type == pygame.KEYDOWN:
         if event.key in (pygame.K_t, pygame.K_0):
             choice = "tutorial"
         elif event.key == pygame.K_c:
             choice = "credits"
+        elif event.key == pygame.K_d:
+            choice = "daily"
+        elif event.key == pygame.K_r:
+            choice = "random"
     if choice:
         ui.sfx.play("click")
         if choice == "credits":
-            ui.show_credits(from_title=True)
+            ui.transition(lambda: ui.show_credits(from_title=True))
+        elif choice == "daily":
+            ui.play_daily()
+        elif choice == "random":
+            ui.play_random()
         else:
-            ui.start_from_title(tutorial=True)
+            ui.play_level(0)
 
 
 # ---------------------------------------------------------------- credits
@@ -405,7 +692,7 @@ def draw_credits(ui, surface: pygame.Surface) -> None:
         msg.set_alpha(int(170 + 85 * math.sin(ui.elapsed * 4)))
         surface.blit(msg, msg.get_rect(center=(w // 2, h // 2)))
     if y < -h * 0.4:  # long after the end: go back on its own
-        ui.screen = "title"
+        ui.transition(ui.go_title)
     _set_cursor(ui, False)
 
 
@@ -416,4 +703,4 @@ def credits_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
             event.type == pygame.KEYDOWN and (event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_ESCAPE)
                                               or (event.key == pygame.K_m and event.mod & pygame.KMOD_CTRL))):
         ui.sfx.play("click")
-        ui.screen = "title"
+        ui.transition(ui.go_title)

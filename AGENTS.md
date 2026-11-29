@@ -154,12 +154,25 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   racing along it, under the network) + "astro" pigeons in spacesuits and glass bubble helmets. Acks have a green
   halo + "ACK #n" tag, data a "#n" tag, wake-up pigeons an amber halo + "WAKE UP" tag.
 - **Title screen** (`game/screens.py`) on launch: "Pigeon Loss", the **best total**, the **best
-  times** table and Tutorial and Credits buttons (keys T / C, Esc quits). There's **no Play
+  times** table and Tutorial, **Daily Flight**, **Random Flight** and Credits buttons (keys
+  T / D / R / C, Esc quits). There's **no Play
   button**: levels start from their rows (`ui.start_level`; inside a level, debug mode's number
   keys 1-8 do too). A level not finished yet shows 3 empty stars and "not finished yet". Over its own scene (theme
   "title": the coast at a stormy dusk, a toppled phone mast and a sparking snapped cable) with every bird flying by. Credits from the title skip the score.
+  It has an **entrance** (`ui.title_since`): the logo's letters drop in one by one with a bounce,
+  the best-times card springs up, its rows slide in, then the buttons pop. Each row shows that
+  level's messenger bird (it flaps when hovered, with a soft tick); hovering a row also slides in a
+  **preview card** beside the list (`screens._level_preview`): a little map of the network on the
+  backdrop's colours (You green, HQs amber), the tagline, messages / people / HQs / routes, and your
+  best and par. It shrinks on narrow screens and is skipped if there's no room. The first level
+  not finished yet shows a pulsing **PLAY NEXT** tag instead of "not finished yet". On short
+  screens (e.g. 1366x768) the whole stack moves up so the hint line stays on screen.
 - **Win card** (every level, tutorial too): **Replay (R)**, **Menu** (back to the title) and
-  **Next →** (N; on the last level "Credits ▸").
+  **Next →** (N; on the last level "Credits ▸"). It springs up as the map dims; the finishing time
+  counts up (with ticks); each earned star rings a bell as it pops in (a knock for a missed one);
+  the run's numbers are pills, gold for "No resends!" and "Nothing lost!"; a new best is
+  **stamped** on the card's corner ("NEW BEST!", with "(was n)" in the best line); and a 3-star
+  finish (and always the finale) gets **fireworks** behind the card.
 - **Credits** roll after the last level (8) (its win card's Next is "Credits ▸"): your best total
   (and NEW BEST TOTAL!) or how many levels are left to finish, then the team and every LLM that helped (`screens.CREDITS`). Click, or wait, to return to the title.
   Behind them the scenery crossfades through the journey: every level in play order, then the
@@ -174,6 +187,22 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   beach, green, port, flood, blizzard, volcano, space), so renaming a level keeps them. Each level (not the tutorial) has a par tick count, measured with a decent-player bot (about 15%
   over its median): finish under par for 3 stars, under 1.5x par for 2. Win screen has stars,
   confetti, Replay, Menu and Next.
+- **Daily Flight** (`daily.py`): a generated level, **the same for everyone each day** (seeded by
+  the date). Laid out like the hand-made maps: You left, one or two HQs right, 3-5 columns of
+  people between, each column linked to the next by a non-crossing "staircase" plus the odd rung,
+  often a fast cat-prone road down the middle; backdrop, bird and cat borrowed from a regular
+  level. Its **par** comes from the same decent-player bot the levels' pars were measured with
+  (9 games, ~15% over the median), worked out **a slice per frame while the title is up**
+  (`DailyBuilder.step`, ~3 ms; the bot plays on its own random state). Its best time is saved per
+  day under `daily-YYYY-MM-DD` (not part of the best total); the title's Daily Flight button wears a
+  badge with the date and today's best and stars (or "NEW MAP TODAY!"). In it the LEVEL pill
+  says DAILY, and the win card says "Daily Flight done!" with Replay, Menu and **Random map ▸**.
+- **Random Flight**: endless practice maps from the same generator (`daily.RandomBuilder`, a
+  random map number; "Random Flight: Map n"), **not scored** (no best time). From the title's
+  Random Flight button (or R; its badge says "A NEW MAP EVERY TIME"), or the Daily / Random win
+  card's third button ("Random map ▸" / "Another map ▸", or N). The
+  next one's par is worked out in slices while a Daily / Random win card is up (after 2 s), and
+  whatever's left is finished while the cloud wipe covers the screen. LEVEL pill: RANDOM.
 - **Tutorial ("Pigeon School")** comes before Level 1 (the title's Tutorial button). A lesson card at the bottom of
   the map teaches one mechanic at a time and waits for the player to do it, with a pulsing ring +
   arrow on what to use. Every scripted event is **staged so the action makes sense right then**:
@@ -192,6 +221,41 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   win screen waits for the last lesson. "Skip tutorial" on the card (or Ctrl+S) jumps to Level 1.
 - No side panel and no how-to-play card: the map fills the screen under the top bar. Each level
   opens with a title banner. Top-bar buttons show a **tooltip** (name, key, what it does) on hover.
+- **Screen changes** go behind a **cloud wipe** (`game/fx.py`, `ui.transition`): title → level,
+  Next, Replay / Restart, Menu, credits and back. A scalloped cream-and-navy cloud sweeps in with a
+  flock of every bird on its edge (and a whoosh), the change happens while it covers the screen
+  (showing "LEVEL n / Name" on the way into a level), then it sweeps off. Input waits meanwhile.
+  It's solid shapes only, and the hidden screen isn't drawn while fully covered. Debug jumps skip it.
+- **Level entrance**: the network builds itself as the level opens (and the wipe uncovers it):
+  people drop onto their spots one hop at a time outward from You (a bounce, a puff of dust and a
+  rising pentatonic plink each), and each line draws itself out from the nearer end. Hint bubbles
+  wait for it to finish.
+- **Packet tracker** in the top bar, right of the title: a numbered chip per message, showing only
+  what a real sender knows: dim = never sent, white = waiting for its ACK (an amber bar under it
+  fills towards the level's `ack_timeout`), red and throbbing = overdue (no ACK after
+  `ack_timeout`: probably lost, so Send will resend it), green = ACKed. Hovering a chip explains it
+  (sent how many times, how long ago) and rings that message's pigeons flying on the map. Each ACK that lands home flies up as a green token to its
+  chip, which pops green as it arrives (the ACKED counter pops too). On narrow screens the chips
+  shrink to unnumbered bars.
+- The top bar's **TICK / PAR** counter (just TICK in the tutorial) is green while 3 stars are
+  still possible, amber once 2 is the best left, red once it's 1. **HALFWAY THERE!** and **ONE TO
+  GO!** pop up as the ACKs come in, and the last ACK gets an **ALL HOME!** beat (a flash and the
+  words slamming onto the map) before the win card springs up (`WIN_BEAT`; its buttons wait).
+- **Hold Step** (Enter / → / the Step button) to keep stepping, a tick every 0.2 s after a short
+  delay (pigeons fly faster to keep up). It **stops by itself** when something's worth a look: a cat
+  lands on one of your routes, a pigeon is snatched, or someone falls asleep (the status line says
+  why; press again to go on). Not in the tutorial, which counts its steps one at a time.
+- **Pigeons fly above their lane** (`_flight_lift`), climbing as they take off, with their shadow
+  on the line below; the flight eases out. People **squash and stretch** (`_bump`) when pigeons land
+  on them, HQ when a delivery lands, You when ACKs land, anyone when they wake up.
+- Hovering a person for a moment shows a tooltip: how many pigeons a tick they handle, and what
+  they're doing (free, holding n, when their batch goes on, halted, asleep).
+- A newly saved route lights up: a spark races out along its lane to HQ and home along its ACK
+  lane; a deleted one thins away with a puff. Idle people now and then do a little hop (looks only:
+  the hops, dust and fireworks use their own random generator, `ui._fx_rng`, so the tutorial's
+  seeded sequence is untouched). Each level's opening banner also says its par and your best.
+  Buttons dip in when pressed. Backdrops get a soft **vignette** baked in when they're drawn
+  (free per frame).
 - **Drawing routes (waypoints):** click any person and the route finds the shortest way there
   (dashed preview while you hover). Click HQ to finish the trip out; then click HQ again for the
   same way back, or click people to choose a different way home and finish on You. Each finished
@@ -251,10 +315,20 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 - **Music**: 8-bit, synthesized in `game/music.py` (no files): one looping tune per backdrop (pulse lead,
   pulse arpeggio, triangle bass, noise drums on 4 reserved mixer channels), written as chords + an
   8th-note melody in `TUNES`, plus a title theme and a credits tune (`Music.play` follows
-  `ui.screen`). Settings' Sound / M mutes it too, Settings' volume sets it, and it dips under the win
-  fanfare.
+  `ui.screen`; each tune fades in). Settings' Sound / M mutes it too, Settings' volume sets it, and
+  it dips under the win fanfare.
+- **Ambience** (`game/ambience.py`): a soft soundscape under the music per backdrop, on a 5th
+  reserved channel: birdsong and breeze (park), surf (beach, and the title's stormy coast with
+  wind), rain (town green), water and the odd clank (port), lapping water (flood), a howling gale
+  (blizzard), rumble and crackle (volcano), a shimmering drone (space); the classroom and credits
+  stay quiet. Each is a seamless 6 s loop made at 11 kHz, **built a slice at a time across frames**
+  (~3 ms each, so no hitch even in the browser), then faded in. Music owns it (play / mute /
+  volume follow), and `ui.update` calls `music.update()` every frame to let it build.
 - **Sound** is synthesized in `game/sfx.py` (no files): plucked/woodblock/marimba tones, filtered
   noise for wings and chomps, a formant meow; no raw square waves. M mutes; the Settings menu has mute and a master volume (`Sfx.volume`).
+  Also: `whoosh` (the wipe), `land0`-`land5` (people landing in the entrance), `star0`-`star2` /
+  `star_miss` (the win card's stars), `stamp` (NEW BEST!), `count` (the time counting up, title
+  row hovers, ACK tokens landing) and `firework`.
 - **Settings** (top-bar button, far right; replaces the old Sound and Restart buttons) opens a
   little menu: Sound on/off, Volume - / +, Restart level, and **Return to menu** (back to the
   title; discards the current run, so in a scored level it asks for a second click). Clicking
@@ -267,7 +341,7 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 - **Scenery** (backdrops) is placed with `NetworkGameUI._scatter`: every piece has a footprint of
   circles that must stay inside the map, clear of people's whole bodies and the links, and clear
   of all other scenery, so nothing overlaps or gets cut off at the edge.
-- Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
+- Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step (hold to keep stepping) · R (or B) then click a person = reboot them · Backspace undo · right-click
   cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · **debug mode only:** 1-8 jump to a
   level · 0 or T tutorial · Ctrl+S skip level (counts as a win, not timed) · **Esc** backs out of whatever's going on (Settings, the wake card, awaken / halt mode, drawing a route, a picked route), else opens Settings; on the title it closes Settings if open, else quits.
 
@@ -281,6 +355,7 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 | `graph.py` | `Graph` - nodes by name + edges |
 | `simulation.py` | `Simulation` - all game rules; `send()`, `step()`, `won` |
 | `levels.py` | `LEVELS` (tutorial + 8 levels with par ticks); node positions are in pixels, UI rescales them |
+| `daily.py` | Daily Flight (a level generated from the date) and Random Flight maps, and their par (a bot, run a slice at a time) |
 | `scoring.py` | Best time per level, their total, load/save (`highscore.json`) |
 | `game/screens.py` | Title screen and end credits |
 | `game/tutorial.py` | Tutorial lesson script: lessons, goals, highlights, scripted cat + crash |
@@ -288,6 +363,8 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 | `game/sprites.py` | Cartoon people, pigeons and cat sprites |
 | `game/sfx.py` | Synthesized sound effects |
 | `game/music.py` | Synthesized 8-bit background music, one tune per level backdrop |
+| `game/ambience.py` | Synthesized ambient soundscapes per backdrop, built a slice per frame |
+| `game/fx.py` | The cloud wipe between screens (`Wipe`) |
 | `main.py` | Starts pygame (fullscreen, or a 1600x900 canvas in the browser) and runs the async loop |
 | `build_web.sh` | Builds the browser version (pygbag) into `build/web.zip` for itch.io |
 | `build_desktop.py` | Builds the downloadable app for the current OS (PyInstaller) |
@@ -299,5 +376,5 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 ## Ideas not yet built
 
 - Packet ordering as a scoring factor (deliver in order vs just deliver all).
-- More levels; possibly an "endless" mode.
+- More levels. (Random Flight is a first "endless" mode; it could get scoring, streaks...)
 - Saving best stars per level between runs.

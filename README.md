@@ -42,11 +42,16 @@ There's also a browser version (best on a computer: it's built for a mouse).
 - **Wake the sleepers.** People doze off holding your pigeons, and anything sent their way is
   lost. Send them an **Awaken** pigeon.
 - **Resend what's lost.** Nobody tells you a pigeon was eaten: a missing receipt is your clue.
-  Send again resends whatever hasn't been acknowledged yet.
+  The chips along the top track every message (white = waiting for its receipt, red = overdue,
+  green = home), and Send again resends whatever hasn't been acknowledged yet.
+- **Hold Step** to fast-forward. It stops by itself the moment a cat lands on your route,
+  a bird gets snatched or someone nods off.
 - **Win** when every message has a receipt home. Fewer ticks means more stars, and your best
   time on every level is added up into one **best total**.
 
-New to it? Start with **Pigeon School**, the tutorial, from the title screen.
+New to it? Start with **Pigeon School**, the tutorial, from the title screen. Then come back
+every day for the **Daily Flight**: a brand-new map each day, the same for everyone, with its
+own par to beat. Still hungry? **Random Flight** makes you a fresh practice map whenever you like.
 
 | | |
 | --- | --- |
@@ -66,6 +71,8 @@ A tutorial and eight levels, each with its own scenery, music, messenger bird an
 7. **Volcano Ridge** (crows)
 8. **Comet Causeway**: out in space, with helmeted pigeons and helmeted cats
 
+...plus the **Daily Flight**, generated fresh every day, and endless **Random Flight** practice maps.
+
 ### Controls
 
 | | |
@@ -73,11 +80,12 @@ A tutorial and eight levels, each with its own scenery, music, messenger bird an
 | Click people / HQ | draw a route |
 | Drag a route's line onto someone | reroute it through them |
 | Click a route | its card: pigeons per Send, Send just it, Delete |
-| Space / Enter | Send / Step |
+| Space / Enter | Send / Step (hold Enter to keep stepping) |
 | H, then click someone | Halt them for a step |
 | R, then click someone asleep | Awaken them |
 | Backspace / Esc / right-click | undo / back out |
 | M | mute |
+| T / D / R / C on the title | Tutorial / Daily Flight / Random Flight / Credits |
 
 ## Run from source
 

@@ -20,6 +20,8 @@ from array import array
 
 import pygame
 
+from game.ambience import Ambience
+
 NOTE_INDEX = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
 
@@ -137,13 +139,15 @@ class Music:
         self.ducked = False
         self._cache: dict[int, list[pygame.mixer.Sound]] = {}
         self._tables: dict[tuple, array] = {}
+        self.ambience: Ambience | None = None  # the backdrop's soundscape, on the 5th reserved channel
         if not self.enabled:
             return
         try:
             self.rate, _, self.out_channels = pygame.mixer.get_init()
             pygame.mixer.set_num_channels(max(16, pygame.mixer.get_num_channels()))
-            pygame.mixer.set_reserved(self.CHANNELS)  # sound effects never steal these
+            pygame.mixer.set_reserved(self.CHANNELS + 1)  # sound effects never steal these
             self.channels = [pygame.mixer.Channel(i) for i in range(self.CHANNELS)]
+            self.ambience = Ambience(self.sfx, self.CHANNELS)
         except (pygame.error, TypeError):
             self.enabled = False
 
@@ -154,6 +158,8 @@ class Music:
         it's already the one playing."""
         if not self.enabled:
             return
+        if self.ambience is not None:
+            self.ambience.play(theme)
         if theme == self.theme and self.channels[0].get_busy():
             self.duck(False)
             return
@@ -173,7 +179,7 @@ class Music:
             ch.stop()
         for ch, snd in zip(self.channels, self._cache[self.theme]):  # start together: they loop in step
             ch.set_volume(self._volume())
-            ch.play(snd, loops=-1)
+            ch.play(snd, loops=-1, fade_ms=450)
 
     def _volume(self) -> float:
         """Music level: under the effects, follows the Settings volume, dips when ducked."""
@@ -184,11 +190,20 @@ class Music:
         if self.enabled:
             for ch in self.channels:
                 ch.set_volume(self._volume())
+            if self.ambience is not None:
+                self.ambience.refresh_volume()
+
+    def update(self) -> None:
+        """Once a frame: lets the soundscape build itself a slice at a time."""
+        if self.ambience is not None:
+            self.ambience.update()
 
     def set_muted(self, muted: bool) -> None:
         """Follow the Sound button (the mixer is stopped when muting)."""
         if not self.enabled:
             return
+        if self.ambience is not None:
+            self.ambience.set_muted(muted)
         if muted:
             for ch in self.channels:
                 ch.stop()

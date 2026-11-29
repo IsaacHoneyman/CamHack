@@ -15,7 +15,8 @@ know any of that to play.
 - **Send and Step:** Space sends pigeons on every route, Enter moves the world on one tick.
 - **Dodge the cats:** you can see them coming. Drag a route around one, or **Halt** someone for a tick.
 - **Wake the sleepers:** people doze off. Send them an **Awaken** pigeon before your birds pile up.
-- **Resend what's lost:** nobody tells you a pigeon was eaten. A missing receipt is your clue.
+- **Resend what's lost:** nobody tells you a pigeon was eaten. A missing receipt is your clue (the chips along the top go red when one's overdue).
+- **Hold Step** to fast-forward: it stops by itself when trouble turns up.
 - **Win** when every message has a receipt home. Fewer ticks means more stars.
 
 ### Features
@@ -24,7 +25,8 @@ know any of that to play.
 - A different messenger bird and cat on every level (yes, space pigeons wear helmets)
 - One to three HQs, sleepy people, hungry cats and limited line capacity, all getting tougher as you go
 - Star ratings on every level, plus a **best total** to beat across all of them
-- Every sprite, sound effect and 8-bit tune is made in code
+- A **Daily Flight**: a fresh map every day, the same for everyone, with its own par (and endless **Random Flight** practice maps)
+- Every sprite, sound effect, 8-bit tune and ambient soundscape (surf, rain, blizzard, lava...) is made in code
 
 **Best played on a computer with a mouse.** The browser version runs in any modern desktop
 browser, and downloads are below for Windows, macOS and Linux (best times are saved on your

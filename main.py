@@ -55,7 +55,7 @@ async def run_game(max_frames: int | None = None) -> None:
             if event.type == pygame.QUIT:
                 running = WEB  # closing the window quits (a web page can't close itself)
             elif (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE and ui.screen == "title"
-                  and not ui.settings_open):
+                  and not ui.settings_open and ui._wipe is None):
                 running = WEB  # Esc quits from the title (not in a browser); in a level it backs out
             else:
                 ui.handle_event(event, screen.get_size())
