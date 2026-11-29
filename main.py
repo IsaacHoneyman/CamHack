@@ -24,8 +24,9 @@ def run_game(max_frames: int | None = None) -> None:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
-            elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE and ui.screen == "title":
-                running = False  # Esc quits from the title; in a level it cancels / opens Settings
+            elif (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE and ui.screen == "title"
+                  and not ui.settings_open):
+                running = False  # Esc quits from the title (or closes its Settings); in a level it backs out
             else:
                 ui.handle_event(event, screen.get_size())
 

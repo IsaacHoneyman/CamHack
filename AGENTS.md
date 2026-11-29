@@ -204,12 +204,17 @@ We use **pygame-ce** (community edition), imported as `import pygame`. Never ins
   little menu: Sound on/off, Volume - / +, Restart level, and **Return to menu** (back to the
   title; discards the current run, so in a scored level it asks for a second click). Clicking
   anywhere else just closes it. **Ctrl+M** returns to the menu from anywhere (levels or credits).
+  The **title screen has Settings too** (top-right): Sound, Volume and **Debug mode** (title only).
+- **Debug mode** (`ui.debug_mode`, off every launch, toggled in the title's Settings) unlocks the
+  **dev keys**: 1-6 jump to a level, 0 / T to the tutorial, Ctrl+S skips a level. With it off they
+  do nothing. A DEBUG badge shows in the top bar (and on the title) while it's on. Player features
+  (clicking a level row on the title, "Skip tutorial", the easter eggs) don't need it.
 - **Scenery** (backdrops) is placed with `NetworkGameUI._scatter`: every piece has a footprint of
   circles that must stay inside the map, clear of people's whole bodies and the links, and clear
   of all other scenery, so nothing overlaps or gets cut off at the edge.
 - Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step · R (or B) then click a person = reboot them · Backspace undo · right-click
-  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · 1-6 jump to a
-  level · 0 or T tutorial · Ctrl+S skip level (counts as a win, not timed) · **Esc** backs out of whatever's going on (Settings, the wake card, awaken / halt mode, drawing a route, a picked route), else opens Settings; on the title it quits.
+  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · **debug mode only:** 1-6 jump to a
+  level · 0 or T tutorial · Ctrl+S skip level (counts as a win, not timed) · **Esc** backs out of whatever's going on (Settings, the wake card, awaken / halt mode, drawing a route, a picked route), else opens Settings; on the title it closes Settings if open, else quits.
 
 ## Code layout
 

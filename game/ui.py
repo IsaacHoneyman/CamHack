@@ -92,6 +92,8 @@ BUTTON_TIPS = {
     "set_vol_minus": ("Quieter", "Turn the sound effects and music down."),
     "set_vol_plus": ("Louder", "Turn the sound effects and music up."),
     "set_restart": ("Restart level", "Start this level again."),
+    "set_debug": ("Debug mode", "For the devs: 1-6 jump to a level, 0 or T to the tutorial, Ctrl+S skips "
+                                "a level. Off for players."),
     "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title. The level you're on is lost (only finished "
                                               "levels get a best time; Ctrl+S skips don't)."),
     "replay": ("Replay  (R)", "Play this level again."),
@@ -101,7 +103,7 @@ BUTTON_TIPS = {
     "delete": ("Delete route  (Delete or X)", "Removes this route. Pigeons already flying on it carry on."),
 }
 ROUTE_POPUP_KEYS = ("route_minus", "route_plus", "route_send", "delete")
-SETTINGS_KEYS = ("set_mute", "set_vol_minus", "set_vol_plus", "set_restart", "set_menu")
+SETTINGS_KEYS = ("set_mute", "set_vol_minus", "set_vol_plus", "set_restart", "set_menu", "set_debug")
 ASLEEP_COL = (150, 124, 236)   # crashed people: asleep
 
 
@@ -272,7 +274,8 @@ class NetworkGameUI:
         self._scenes: dict[tuple, tuple] = {}  # rendered backdrops: (theme, size, level or None) -> (base, extra)
         self._scenery_only = False              # rendering for the title / credits: no network
         self.screen = "title"        # "title" (launch), "game", "credits" (after the last level)
-        self.settings_open = False   # the top-bar Settings menu is showing
+        self.settings_open = False   # the top-bar Settings menu is showing (in a level or on the title)
+        self.debug_mode = False      # title Settings: unlocks the dev keys (1-6 / 0 / T jumps, Ctrl+S skip)
         self._menu_confirm_at = -99.0  # "Return to menu" clicked once: click again to confirm
         self.records = Records()              # best times on this PC: per level, and the best full run
         self.run_ticks: dict[int, int] = {}   # level index -> fewest ticks this run
@@ -1259,12 +1262,24 @@ class NetworkGameUI:
         panel.topright = (anchor.right, anchor.bottom + 10)
         return panel
 
-    def _settings_buttons(self, anchor: pygame.Rect) -> dict[str, Button]:
-        """The Settings menu's controls, in a card under the Settings button."""
+    def _settings_buttons(self, anchor: pygame.Rect, on_title: bool = False) -> dict[str, Button]:
+        """The Settings menu's controls, in a card under the Settings button. On the title
+        screen it's sound, volume and Debug mode (no level to restart or leave)."""
         p = self._settings_panel(anchor)
         x, w = p.x + 16, p.w - 32
         confirming = self.elapsed - self._menu_confirm_at < 3.0
         snd = self.sfx.enabled
+        if on_title:
+            return {
+                "set_mute": Button(pygame.Rect(p.right - 16 - 96, p.y + 44, 96, 30),
+                                   "Off" if self.sfx.muted else "On", snd,
+                                   ACCENT_RED if self.sfx.muted else ACCENT_GREEN),
+                "set_vol_minus": Button(pygame.Rect(p.right - 16 - 96, p.y + 84, 30, 30), "-", snd and not self.sfx.muted),
+                "set_vol_plus": Button(pygame.Rect(p.right - 16 - 30, p.y + 84, 30, 30), "+", snd and not self.sfx.muted),
+                "set_debug": Button(pygame.Rect(p.right - 16 - 96, p.y + 132, 96, 30),
+                                    "On" if self.debug_mode else "Off", True,
+                                    ACCENT_AMBER if self.debug_mode else ACCENT_BLUE),
+            }
         return {
             "set_mute": Button(pygame.Rect(p.right - 16 - 96, p.y + 44, 96, 30),
                                "Off" if self.sfx.muted else "On", snd,
@@ -1309,9 +1324,19 @@ class NetworkGameUI:
         self.screen = "title"
         self.sfx.play("delete")
 
+    def draw_debug_badge(self, surface: pygame.Surface, topleft: tuple[int, int]) -> int:
+        """Little amber DEBUG pill (dev keys on). Returns its right edge."""
+        t = self.font_badge.render("DEBUG", True, OUTLINE)
+        pill = t.get_rect(topleft=(topleft[0] + 7, topleft[1] + 3)).inflate(14, 6)
+        pygame.draw.rect(surface, ACCENT_AMBER, pill, border_radius=7)
+        pygame.draw.rect(surface, OUTLINE, pill, width=2, border_radius=7)
+        surface.blit(t, t.get_rect(center=pill.center))
+        return pill.right
+
     def _draw_settings(self, surface: pygame.Surface, btns: dict, mouse_pos) -> None:
         if not self.settings_open or "set_mute" not in btns:
             return
+        on_title = "set_debug" in btns
         p = self._settings_panel(btns["settings"].rect)
         draw_cartoon_panel(surface, p, bg=PANEL_BG, radius=14, shadow_offset=5)
         pygame.draw.rect(surface, ACCENT_BLUE, p.inflate(-6, -6), width=2, border_radius=11)
@@ -1326,9 +1351,14 @@ class NetworkGameUI:
         if not self.sfx.enabled:
             n = self.font_small.render("(no sound device)", True, TEXT_DIM)
             surface.blit(n, (x, p.y + 112))
+        if on_title:
+            surface.blit(self.font_title.render("Debug mode", True, TEXT_PRIMARY), (x, p.y + 135))
+            self._draw_wrapped_text(surface, "Dev keys: 1-6 jump to a level, 0 / T tutorial, Ctrl+S skip a level.",
+                                    self.font_small, TEXT_DIM, x, p.y + 172, p.w - 32)
         for key in SETTINGS_KEYS:
-            btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
-        hint = self.font_small.render("M mute  ·  Ctrl+M menu", True, TEXT_DIM)
+            if key in btns:
+                btns[key].draw(surface, self.font_body, btns[key].rect.collidepoint(mouse_pos))
+        hint = self.font_small.render("M mute" if on_title else "M mute  ·  Ctrl+M menu", True, TEXT_DIM)
         surface.blit(hint, hint.get_rect(midbottom=(p.centerx, p.bottom - 8)))
 
     def _route_popup(self, vp: pygame.Rect) -> dict[str, Button]:
@@ -1535,7 +1565,8 @@ class NetworkGameUI:
         elif event.type == pygame.KEYDOWN:
             key = event.key
             if key == pygame.K_s and event.mod & pygame.KMOD_CTRL:
-                self._skip_armed = True  # skips when S is released, unless P joins in (Ctrl+S+P)
+                if self.debug_mode:  # dev key: skips when S is released, unless P joins in (Ctrl+S+P)
+                    self._skip_armed = True
                 return
             if key == pygame.K_m and event.mod & pygame.KMOD_CTRL:
                 self.return_to_menu()
@@ -1549,9 +1580,10 @@ class NetworkGameUI:
                 self.reset_level()  # win screen: Replay (R)
             elif key == pygame.K_n and self.over:
                 self.next_level()
-            elif pygame.K_1 <= key <= pygame.K_9 and key - pygame.K_1 + self._first_real_level() < len(self.levels):
+            elif (self.debug_mode and pygame.K_1 <= key <= pygame.K_9
+                  and key - pygame.K_1 + self._first_real_level() < len(self.levels)):  # dev key
                 self.start_solo(key - pygame.K_1 + self._first_real_level())  # a jump: played on its own
-            elif key in (pygame.K_0, pygame.K_t) and self._first_real_level():
+            elif self.debug_mode and key in (pygame.K_0, pygame.K_t) and self._first_real_level():  # dev key
                 self.reset_level(0)
             elif self.over:
                 return
@@ -1596,6 +1628,8 @@ class NetworkGameUI:
         elif key == "set_restart":
             self.settings_open = False
             self.reset_level()
+        elif key == "set_debug":
+            self.debug_mode = not self.debug_mode
         elif key == "set_menu":
             if self.level.tutorial or self.elapsed - self._menu_confirm_at < 3.0:
                 self.return_to_menu()
@@ -1879,6 +1913,8 @@ class NetworkGameUI:
         title = self.font_title.render("PIGEON LOSS", True, TEXT_PRIMARY)
         surface.blit(title, (rect.x + 16, rect.y + 8))
         title_right = rect.x + 16 + title.get_width()
+        if self.debug_mode:
+            title_right = self.draw_debug_badge(surface, (title_right + 10, rect.y + 10))
 
         stats = [
             ("LEVEL", "TUT" if self.level.tutorial else

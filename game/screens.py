@@ -186,6 +186,21 @@ def title_buttons(ui, size: tuple[int, int]) -> dict:
     }
 
 
+def title_settings_button(ui, size: tuple[int, int]):
+    m = _ui_mod()
+    return m.Button(pygame.Rect(size[0] - 20 - 124, 20, 124, 42),
+                    "Close" if ui.settings_open else "Settings", True,
+                    m.ACCENT_CYAN if ui.settings_open else m.ACCENT_BLUE)
+
+
+def _title_settings(ui, size: tuple[int, int]) -> dict:
+    """The title's Settings button and, when open, its menu (sound, volume, Debug mode)."""
+    btns = {"settings": title_settings_button(ui, size)}
+    if ui.settings_open:
+        btns.update(ui._settings_buttons(btns["settings"].rect, on_title=True))
+    return btns
+
+
 def draw_title(ui, surface: pygame.Surface) -> None:
     m = _ui_mod()
     w, h = surface.get_size()
@@ -251,11 +266,41 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     hint = ui.font_body.render(f"Play = all {len(_scored_levels(ui))} in a row (a full run)   ·   or click a level above to play it "
                                "on its own   ·   T tutorial   ·   C credits   ·   Esc quit", True, m.TEXT_MUTED)
     surface.blit(hint, hint.get_rect(center=(w // 2, btn_y + 88)))
+
+    # Settings, top-right (with Debug mode); drawn last so its menu sits on top
+    sbtns = _title_settings(ui, (w, h))
+    sbtns["settings"].draw(surface, ui.font_title, sbtns["settings"].rect.collidepoint(mouse))
+    if ui.debug_mode:
+        ui.draw_debug_badge(surface, (20, 22))
+    ui._draw_settings(surface, sbtns, mouse)
+    ui._draw_button_tip(surface, {k: b for k, b in sbtns.items() if k != "settings"}, mouse)
     _set_cursor(ui, any(b.rect.collidepoint(mouse) for b in btns.values())
-                or any(r.collidepoint(mouse) for _, r in rows))
+                or any(b.rect.collidepoint(mouse) and b.enabled for b in sbtns.values())
+                or (not ui.settings_open and any(r.collidepoint(mouse) for _, r in rows)))
 
 
 def title_event(ui, event: pygame.event.Event, size: tuple[int, int]) -> None:
+    # Settings first: its button, and while it's open its menu takes every click / Esc
+    if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+        sbtns = _title_settings(ui, size)
+        hit = next((k for k, b in sbtns.items() if b.enabled and b.rect.collidepoint(event.pos)), None)
+        if hit:
+            ui.sfx.play("click")
+            ui._press(hit)
+            return
+        if ui.settings_open:  # clicked away: just close the menu
+            if not ui._settings_panel(sbtns["settings"].rect).collidepoint(event.pos):
+                ui.settings_open = False
+            return
+    if event.type == pygame.KEYDOWN and ui.settings_open:
+        if event.key == pygame.K_ESCAPE:
+            ui.settings_open = False
+        elif event.key == pygame.K_m:
+            ui._press("sound")
+        return
+    if event.type == pygame.KEYDOWN and event.key == pygame.K_m:
+        ui._press("sound")
+        return
     choice = None
     if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
         for key, b in title_buttons(ui, size).items():
