@@ -57,6 +57,7 @@ own par to beat. Still hungry? **Random Flight** makes you a fresh practice map 
 | --- | --- |
 | ![Comet Causeway](media/screenshot-3-space.png) | ![Sunset Flood](media/screenshot-4-flood.png) |
 | ![Pigeon School](media/screenshot-5-tutorial.png) | ![A win](media/screenshot-6-win.png) |
+| ![Daily Flight](media/screenshot-7-daily.png) | ![Random Flight](media/screenshot-8-random.png) |
 
 ### Levels
 
