@@ -107,7 +107,7 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   global): each level keeps its **fewest ticks**, recorded the moment you win it (only a
   faster finish replaces it). The **best total** (`Records.total`, `ui.best_total`) is those best
   times added up, from any sessions, but only once **every** level has one (no "full run in one go"
-  any more). The title screen shows the best total big (or "Finish all 8 levels for a total (n/8
+  any more). The title screen shows the best total big (or "Finish all 10 levels for a total (n/10
   done)"), then every level's best with its stars. The win card says "NEW BEST TIME!" (plus "NEW
   BEST TOTAL!" when that lowered the total) or shows your best; after the last level the credits
   show the best total. Ctrl+S skips and the tutorial (no par) aren't timed. Old points-format files
@@ -148,16 +148,21 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   Each level has its own animated backdrop (`Level.theme`) and its own messenger bird
   (`Level.bird`), all different: tutorial chalkboard + pigeons, 1 park + robins, 2 beach + seagulls,
   3 rainy town green in a thunderstorm (puddles, pines, street lamps, lightning) + kingfishers,
-  4 container port (ships, container stacks, gantry cranes) + pelicans, 5 flooded town at sunset
-  (lighthouse on a flat islet) + ducks, 6 blizzard on a mountain pass + puffins, 7 volcano (lava pools, glowing cracks, smoking vents, embers) + crows, 8 deep space (nebulae, twinkling
+  4 night rooftops (flat roofs from above, a street grid, the moon, glowing and flickering skylights,
+  smoking chimneys, aerials with blinking red lights, water towers) + owls,
+  5 container port (ships, container stacks, gantry cranes) + pelicans, 6 flooded town at sunset
+  (lighthouse on a flat islet) + ducks, 7 blizzard on a mountain pass + puffins, 8 volcano (lava pools, glowing cracks, smoking vents, embers) + crows,
+  9 sky islands (grassy floating islands with rocky roots, cottages, waterfalls, a faint rainbow,
+  drifting cloud puffs, wind streaks, hot-air balloons) + swifts, 10 deep space (nebulae, twinkling
   stars, ringed planets, cratered moons, shooting stars, a glowing rainbow ribbon road with sparkles
-  racing along it, under the network) + "astro" pigeons in spacesuits and glass bubble helmets. Acks have a green
+  racing along it, under the network) + "astro" pigeons in spacesuits and glass bubble helmets.
+  `Level.theme` numbers are the backdrops' own ids (0 park ... 8 space, 9 rooftops, 10 sky), not level numbers. Acks have a green
   halo + "ACK #n" tag, data a "#n" tag, wake-up pigeons an amber halo + "WAKE UP" tag.
 - **Title screen** (`game/screens.py`) on launch: "Pigeon Loss", the **best total**, the **best
   times** table and Tutorial, **Daily Flight**, **Random Flight** and Credits buttons (keys
   T / D / R / C, Esc quits). There's **no Play
   button**: levels start from their rows (`ui.start_level`; inside a level, debug mode's number
-  keys 1-8 do too). A level not finished yet shows 3 empty stars and "not finished yet". Over its own scene (theme
+  keys 1-9 and 0 do too). A level not finished yet shows 3 empty stars and "not finished yet". Over its own scene (theme
   "title": the coast at a stormy dusk, a toppled phone mast and a sparking snapped cable) with every bird flying by. Credits from the title skip the score.
   It has an **entrance** (`ui.title_since`): the logo's letters drop in one by one with a bounce,
   the best-times card springs up, its rows slide in, then the buttons pop. Each row shows that
@@ -173,19 +178,28 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   the run's numbers are pills, gold for "No resends!" and "Nothing lost!"; a new best is
   **stamped** on the card's corner ("NEW BEST!", with "(was n)" in the best line); and a 3-star
   finish (and always the finale) gets **fireworks** behind the card.
-- **Credits** roll after the last level (8) (its win card's Next is "Credits ▸"): your best total
+- **Credits** roll after the last level (10) (its win card's Next is "Credits ▸"): your best total
   (and NEW BEST TOTAL!) or how many levels are left to finish, then the team and every LLM that helped (`screens.CREDITS`). Click, or wait, to return to the title.
   Behind them the scenery crossfades through the journey: every level in play order, then the
   title scene ("Home"), captioned bottom-left. Backdrops for these screens are drawn with
   `ui.draw_theme(..., scenery_only=True)` (no network to keep clear of).
-- **Tutorial + eight levels** (`LEVELS` in `levels.py`), in rising difficulty: 1 A Walk in the Park, 2 Seagull
-  Shore, 3 Thunder Green (one HQ, a bigger map and more cats: between 2 and 4), 4 Container Port (2 HQs),
-  5 Sunset Flood (3 HQs), 6 Blizzard Pass (one HQ behind a
-  bottleneck), 7 Volcano Ridge (2 HQs behind narrow gateways, about 18% harder than 6), 8 Comet Causeway (the space
-  finale: Moon HQ and Mars HQ, a fast cat-prone "highway" down the middle with calmer, narrower outer
-  lanes; the hardest, about 17% harder than 7). Best times are saved under each level's fixed `Level.key` (park,
-  beach, green, port, flood, blizzard, volcano, space), so renaming a level keeps them. Each level (not the tutorial) has a par tick count, measured with a decent-player bot (about 15%
-  over its median): finish under par for 3 stars, under 1.5x par for 2. Win screen has stars,
+- **Tutorial + ten levels** (`LEVELS` in `levels.py`), in rising difficulty: 1 A Walk in the Park, 2 Seagull
+  Shore, 3 Thunder Green (one HQ, a bigger map and more cats: between 2 and 4), 4 Midnight Rooftops
+  (the sleepy level: one HQ, gentle cats, but people fall asleep about twice as often as anywhere else (crash_chance 0.026), and
+  lots of rooftop cross-links so there's always a way round a sleeper; Awaken is the core skill),
+  5 Container Port (2 HQs), 6 Sunset Flood (3 HQs), 7 Blizzard Pass (one HQ behind a
+  bottleneck), 8 Volcano Ridge (2 HQs behind narrow gateways), 9 Cloud Kingdom (Castle HQ and Tower HQ;
+  the short middle is full of slow islanders, rate 1-1.5, while wide, fast wind currents round the
+  edges are cat-prone: mixing fast and slow routes, and bringing ACKs home another way, is the trick),
+  10 Comet Causeway (the space finale: Moon HQ and Mars HQ, a fast cat-prone "highway" down the middle
+  with calmer, narrower outer lanes; the hardest). Best times are saved under each level's fixed
+  `Level.key` (park, beach, green, rooftops, port, flood, blizzard, volcano, clouds, space), so renaming
+  or renumbering a level keeps them (the level functions in `levels.py` are named by key too). Each
+  level (not the tutorial) has a par tick count: finish under par for 3 stars, under 1.5x par for 2.
+  Pars were first measured with a decent-player bot (`daily._bot_game`); the shipped pars now run
+  ~1.5x (early levels) to ~2.2x (late) its median. Rooftops (55) and Cloud Kingdom (155) were set from
+  101-game bot medians at the same ratio as their neighbours (bot medians: green 33 < rooftops 35 <
+  port 38; volcano 72 < clouds 74 < space 79). Win screen has stars,
   confetti, Replay, Menu and Next.
 - **Daily Flight** (`daily.py`): a generated level, **the same for everyone each day** (seeded by
   the date). Laid out like the hand-made maps: You left, one or two HQs right, 3-5 columns of
@@ -275,7 +289,7 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   thing; "Skip tips" ends them for that attempt. Cards sit wherever covers no people. The pointer
   arrows (tutorial and tips) are `ARROW_SCALE` (1.6x) size.
 - **Route limits** (`Level.route_limit`, `Level.routes_per_line`): at most `nodes // 4 + 1` routes
-  per level (tutorial and 1: 2, level 2: 3, 3, 4 and 6: 4, 5 and 7: 5, 8: 6; `max_routes` overrides) and at most
+  per level (tutorial and 1: 2, level 2: 3, 3, 4, 5 and 7: 4, 6, 8 and 9: 5, 10: 6; `max_routes` overrides) and at most
   4 **lanes** on any one line, where each route's way out and its ACK way back are a lane each (so
   two "same way back" routes fill a line). Drawing finds its way round full lines (going out it
   prefers lines with room for the ACKs too); a way back or drag that would overfill a line is
@@ -298,7 +312,7 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   them is the player's job.
 - **Send** (Space; its tooltip lists each route's count) sends each route its count of unacked pigeons (never-sent first, then oldest,
   i.e. it resends).
-- **Cats:** each level has its own coat (`Level.cat`, palette `CAT_COATS` in `game/sprites.py`): tutorial ginger, 1 tabby, 2 cream, 3 grey, 4 white, 5 blue-grey, 6 siamese, 7 black, 8 "cosmic" purple in a glass bubble helmet. A cat leaps out of the sea onto a line when it arrives (meow + "!"), sits there with
+- **Cats:** each level has its own coat (`Level.cat`, palette `CAT_COATS` in `game/sprites.py`): tutorial ginger, 1 tabby, 2 cream, 3 grey, 4 calico (orange and black patches, `patches`), 5 white, 6 blue-grey, 7 siamese, 8 black, 9 tuxedo (white muzzle and bib, `muzzle`), 10 "cosmic" purple in a glass bubble helmet. A cat leaps out of the sea onto a line when it arrives (meow + "!"), sits there with
   paw dots counting its ticks left while the line glows red (a red hazard band drawn over any
   route lanes on it), pounces on pigeons ("CHOMP!",
   feathers, screen shake) and hops back into the sea when done.
@@ -320,7 +334,8 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 - **Ambience** (`game/ambience.py`): a soft soundscape under the music per backdrop, on a 5th
   reserved channel: birdsong and breeze (park), surf (beach, and the title's stormy coast with
   wind), rain (town green), water and the odd clank (port), lapping water (flood), a howling gale
-  (blizzard), rumble and crackle (volcano), a shimmering drone (space); the classroom and credits
+  (blizzard), rumble and crackle (volcano), crickets, a distant hum and an owl (rooftops), a high breeze
+  and wind chimes (sky), a shimmering drone (space); the classroom and credits
   stay quiet. Each is a seamless 6 s loop made at 11 kHz, **built a slice at a time across frames**
   (~3 ms each, so no hitch even in the browser), then faded in. Music owns it (play / mute /
   volume follow), and `ui.update` calls `music.update()` every frame to let it build.
@@ -335,15 +350,15 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   anywhere else just closes it. **Ctrl+M** returns to the menu from anywhere (levels or credits).
   The **title screen has Settings too** (top-right): Sound, Volume and **Debug mode** (title only).
 - **Debug mode** (`ui.debug_mode`, off every launch, toggled in the title's Settings) unlocks the
-  **dev keys**: 1-8 jump to a level, 0 / T to the tutorial, Ctrl+S skips a level. With it off they
+  **dev keys**: 1-9 and 0 jump to levels 1-10 (like the number row), T to the tutorial, Ctrl+S skips a level. With it off they
   do nothing. A DEBUG badge shows in the top bar (and on the title) while it's on. Player features
   (clicking a level row on the title, "Skip tutorial", the easter eggs) don't need it.
 - **Scenery** (backdrops) is placed with `NetworkGameUI._scatter`: every piece has a footprint of
   circles that must stay inside the map, clear of people's whole bodies and the links, and clear
   of all other scenery, so nothing overlaps or gets cut off at the edge.
 - Controls: click people = draw route · drag a route line = reroute · click a route + Delete/X = remove it · Space send · Enter/Right step (hold to keep stepping) · R (or B) then click a person = reboot them · Backspace undo · right-click
-  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · **debug mode only:** 1-8 jump to a
-  level · 0 or T tutorial · Ctrl+S skip level (counts as a win, not timed) · **Esc** backs out of whatever's going on (Settings, the wake card, awaken / halt mode, drawing a route, a picked route), else opens Settings; on the title it closes Settings if open, else quits.
+  cancel drawing · H then click a person = halt them for a step · M mute · Ctrl+M back to the title menu · Settings button (restart, sound, menu; R replays on the win screen) · N next level (after a win) · **debug mode only:** 1-9 / 0 jump to
+  levels 1-10 · T tutorial · Ctrl+S skip level (counts as a win, not timed) · **Esc** backs out of whatever's going on (Settings, the wake card, awaken / halt mode, drawing a route, a picked route), else opens Settings; on the title it closes Settings if open, else quits.
 
 ## Code layout
 
@@ -354,7 +369,7 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 | `edge.py` | `Edge` - two-way link: capacity per tick, cat chance + current cat, packets in transit |
 | `graph.py` | `Graph` - nodes by name + edges |
 | `simulation.py` | `Simulation` - all game rules; `send()`, `step()`, `won` |
-| `levels.py` | `LEVELS` (tutorial + 8 levels with par ticks); node positions are in pixels, UI rescales them |
+| `levels.py` | `LEVELS` (tutorial + 10 levels with par ticks); node positions are in pixels, UI rescales them |
 | `daily.py` | Daily Flight (a level generated from the date) and Random Flight maps, and their par (a bot, run a slice at a time) |
 | `scoring.py` | Best time per level, their total, load/save (`highscore.json`) |
 | `game/screens.py` | Title screen and end credits |

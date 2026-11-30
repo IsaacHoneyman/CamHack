@@ -15,7 +15,7 @@ import pygame
 OUTLINE = (20, 26, 38)
 NAVY = (26, 40, 66)
 CREAM = (255, 222, 140)
-BIRDS = ("pigeon", "robin", "seagull", "kingfisher", "pelican", "duck", "puffin", "crow", "astro")
+BIRDS = ("pigeon", "robin", "seagull", "kingfisher", "owl", "pelican", "duck", "puffin", "crow", "swift", "astro")
 
 WIPE_IN = 0.42     # seconds for the cloud to cover the screen
 WIPE_HOLD = 0.34   # extra seconds fully covered when there's a caption to read

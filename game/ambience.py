@@ -1,6 +1,7 @@
 """Ambient soundscapes under the music, one per backdrop (Level.theme), synthesized in
 code like everything else: waves on the beach, rain on the town green, wind howling over
-the blizzard, the volcano's rumble and crackle, the hum of deep space...
+the blizzard, the volcano's rumble and crackle, the hum of deep space, crickets and an owl
+over the midnight rooftops, a high breeze and wind chimes among the sky islands...
 
 Each is a seamless loop a few seconds long, made at a low sample rate (they're all soft,
 dull textures) and stretched to the mixer's rate. Making one takes a moment of pure
@@ -23,11 +24,11 @@ SLICE_SECONDS = 0.003  # build time allowed per frame
 AMBIENCE_VOLUME = 0.3   # relative to the master volume: a bed under the music, not over it
 # Each loop is normalised to the same peak, so steady ones (rain, the space drone) would be
 # much louder than ones that come and go (surf, birdsong): these even them out.
-GAINS = {"rain": 0.6, "space": 0.38, "volcano": 1.0, "wind": 0.9, "park": 0.85}
+GAINS = {"rain": 0.6, "space": 0.38, "volcano": 1.0, "wind": 0.9, "park": 0.85, "night": 0.8, "sky": 0.75}
 
 # theme -> recipe name. The chalkboard classroom and the credits stay quiet.
 RECIPES = {0: "park", 1: "beach", 2: "rain", 3: "harbour", 4: "flood", 5: "wind", 7: "volcano",
-           8: "space", "title": "dusk"}
+           8: "space", 9: "night", 10: "sky", "title": "dusk"}
 
 
 class Ambience:
@@ -264,3 +265,47 @@ class Ambience:
     def _park(self, out, n, rng):  # a breeze through the trees and birdsong
         yield from self._noise_layer(out, n, rng, 0.5, 0.97, lambda t: 0.4 + 0.6 * math.sin(t * math.pi / 6) ** 2)
         yield from self._chirps(out, n, rng, 5, 0.09)
+
+    def _night(self, out, n, rng):  # midnight rooftops: the town's distant hum, crickets, an owl
+        yield from self._noise_layer(out, n, rng, 0.22, 0.988, lambda t: 0.7 + 0.3 * math.sin(t * 2 * math.pi / 6))
+        at = 0.1
+        while at < LOOP_SECONDS:  # crickets: little trills of three quick pulses
+            f = rng.uniform(3300, 3700)
+            for j in range(3):
+                start = int((at + j * 0.05) * LOW_RATE)
+                length = int(0.03 * LOW_RATE)
+                for i in range(length):
+                    if start + i < n:
+                        out[start + i] += math.sin(2 * math.pi * f * i / LOW_RATE) * math.sin(math.pi * i / length) * 0.05
+            at += rng.uniform(0.35, 0.6)
+            yield
+        for at, length in ((2.2, 0.32), (2.75, 0.55)):  # "hoo... hoooo"
+            start = int(at * LOW_RATE)
+            m = int(length * LOW_RATE)
+            ph = 0.0
+            for i in range(m):
+                u = i / m
+                f = 380 * (1 + 0.06 * math.sin(u * math.pi)) * (1 - 0.05 * u)
+                ph += 2 * math.pi * f / LOW_RATE
+                env = min(1.0, u / 0.15) * (1 - u) ** 0.6
+                out[start + i] += (math.sin(ph) + 0.25 * math.sin(2 * ph)) * env * 0.16
+                if i % 600 == 0:
+                    yield
+
+    def _sky(self, out, n, rng):  # cloud kingdom: a high, airy breeze and the odd wind chime
+        yield from self._noise_layer(out, n, rng, 0.7, 0.975,
+                                     lambda t: 0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 2 * math.pi / 3 + 0.4)) ** 2)
+        yield from self._noise_layer(out, n, rng, 0.18, 0.55, lambda t: 0.3 + 0.7 * math.sin(t * math.pi / 6) ** 2,
+                                     highpass=True)
+        notes = (1047, 1175, 1319, 1568, 1760)  # a pentatonic chime
+        for _ in range(7):
+            start = int(rng.uniform(0.2, LOOP_SECONDS - 1.2) * LOW_RATE)
+            f = rng.choice(notes)
+            m = int(1.0 * LOW_RATE)
+            for i in range(m):
+                env = math.exp(-i / (0.25 * LOW_RATE))
+                if start + i < n:
+                    out[start + i] += (math.sin(2 * math.pi * f * i / LOW_RATE)
+                                       + 0.3 * math.sin(2 * math.pi * f * 2.76 * i / LOW_RATE)) * env * 0.07
+                if i % 600 == 0:
+                    yield

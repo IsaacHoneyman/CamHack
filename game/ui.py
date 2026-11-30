@@ -103,7 +103,7 @@ BUTTON_TIPS = {
     "set_vol_minus": ("Quieter", "Turn the sound effects and music down."),
     "set_vol_plus": ("Louder", "Turn the sound effects and music up."),
     "set_restart": ("Restart level", "Start this level again."),
-    "set_debug": ("Debug mode", "For the devs: 1-8 jump to a level, 0 or T to the tutorial, Ctrl+S skips "
+    "set_debug": ("Debug mode", "For the devs: 1-9 and 0 jump to levels 1-10, T to the tutorial, Ctrl+S skips "
                                 "a level. Off for players."),
     "set_menu": ("Return to menu  (Ctrl+M)", "Back to the title. The level you're on is lost (only finished "
                                               "levels get a best time; Ctrl+S skips don't)."),
@@ -419,7 +419,7 @@ class NetworkGameUI:
         self._scenery_only = False              # rendering for the title / credits: no network
         self.screen = "title"        # "title" (launch), "game", "credits" (after the last level)
         self.settings_open = False   # the top-bar Settings menu is showing (in a level or on the title)
-        self.debug_mode = False      # title Settings: unlocks the dev keys (1-8 / 0 / T jumps, Ctrl+S skip)
+        self.debug_mode = False      # title Settings: unlocks the dev keys (1-9 / 0 / T jumps, Ctrl+S skip)
         self._menu_confirm_at = -99.0  # "Return to menu" clicked once: click again to confirm
         self.records = Records()              # best times on this PC: per level (and their total)
         self.credits_at = 0.0
@@ -1952,7 +1952,7 @@ class NetworkGameUI:
             surface.blit(n, (x, p.y + 112))
         if on_title:
             surface.blit(self.font_title.render("Debug mode", True, TEXT_PRIMARY), (x, p.y + 135))
-            self._draw_wrapped_text(surface, "Dev keys: 1-8 jump to a level, 0 / T tutorial, Ctrl+S skip a level.",
+            self._draw_wrapped_text(surface, "Dev keys: 1-9 and 0 jump to levels 1-10, T tutorial, Ctrl+S skip a level.",
                                     self.font_small, TEXT_DIM, x, p.y + 172, p.w - 32)
         for key in SETTINGS_KEYS:
             if key in btns:
@@ -2189,10 +2189,11 @@ class NetworkGameUI:
                 self.transition(self.reset_level)  # win screen: Replay (R)
             elif key == pygame.K_n and self.over and self.elapsed >= self.won_at:
                 self._next()
-            elif (self.debug_mode and pygame.K_1 <= key <= pygame.K_9
-                  and key - pygame.K_1 + self._first_real_level() < len(self.levels)):  # dev key
-                self.start_level(key - pygame.K_1 + self._first_real_level())  # a jump
-            elif self.debug_mode and key in (pygame.K_0, pygame.K_t) and self._first_real_level():  # dev key
+            elif (self.debug_mode and (pygame.K_1 <= key <= pygame.K_9 or key == pygame.K_0)
+                  and (key - pygame.K_1 if key != pygame.K_0 else 9) + self._first_real_level()
+                  < len(self.levels)):  # dev key: 1-9, then 0 for level 10 (like the keyboard's number row)
+                self.start_level((key - pygame.K_1 if key != pygame.K_0 else 9) + self._first_real_level())  # a jump
+            elif self.debug_mode and key == pygame.K_t and self._first_real_level():  # dev key
                 self._daily_factory = self._custom_kind = None
                 self.reset_level(0)
             elif self.over:
@@ -2837,8 +2838,9 @@ class NetworkGameUI:
             surface.blit(patch, at)
         pygame.draw.rect(surface, OUTLINE, viewport, width=2, border_radius=14)
 
-    # ---- level backdrops (Level.theme): 0 park, 1 beach, 2 rainy green (unused), 3 container port,
-    #      4 flooded town at sunset, 5 blizzard, 6 chalkboard (tutorial)
+    # ---- level backdrops (Level.theme): 0 park, 1 beach, 2 rainy town green, 3 container port,
+    #      4 flooded town at sunset, 5 blizzard, 6 chalkboard (tutorial), 7 volcano, 8 space,
+    #      9 night rooftops, 10 sky islands
 
     @property
     def bird_species(self) -> str:
@@ -2867,6 +2869,8 @@ class NetworkGameUI:
             6: (self._render_chalkboard, self._animate_chalkboard),
             7: (self._render_volcano, self._animate_volcano),
             8: (self._render_space, self._animate_space),
+            9: (self._render_rooftops, self._animate_rooftops),  # night rooftops (Level 4)
+            10: (self._render_sky, self._animate_sky),           # sky islands (Level 9)
             "title": (self._render_title_scene, self._animate_title_scene),
         }[theme]
         key = (theme, rect.size, None if scenery_only else id(self.level))
@@ -2888,7 +2892,7 @@ class NetworkGameUI:
         """Darken a backdrop gently towards its edges and corners (baked in once, when the
         backdrop is drawn, so it costs nothing per frame): it frames the map and pulls the
         eye to the middle. Bright scenes get a little more, dark ones less."""
-        strength = {5: 70, 1: 62, 0: 58, 6: 46, 8: 40, 7: 44, "title": 0}.get(theme, 54)
+        strength = {5: 70, 1: 62, 0: 58, 6: 46, 8: 40, 7: 44, 9: 44, 10: 60, "title": 0}.get(theme, 54)
         if not strength:
             return base
         gw, gh = 64, 36
@@ -3056,7 +3060,7 @@ class NetworkGameUI:
                 pygame.draw.line(surface, (220, 244, 255), (x, y), (x + 10, y), 2)
 
     def _render_blizzard(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 6 (Blizzard Pass): a snowed-in mountain pass in a blizzard. Snowdrifts,
+        """Level 7 (Blizzard Pass): a snowed-in mountain pass in a blizzard. Snowdrifts,
         frozen ponds, rocks and snowy pines; snow drives across it sideways."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
@@ -3251,7 +3255,7 @@ class NetworkGameUI:
             pygame.draw.circle(surface, (214, 226, 214), (x, y), 1)
 
     def _render_volcano(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 7 (Volcano Ridge): dark basalt with glowing cracks, lava pools, rocks lit
+        """Level 8 (Volcano Ridge): dark basalt with glowing cracks, lava pools, rocks lit
         orange from below and smoking vents (smoke, bubbles and embers move each frame)."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
@@ -3336,7 +3340,7 @@ class NetworkGameUI:
                   (70, 164, 240), (112, 100, 232), (190, 100, 232)]
 
     def _render_space(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 8 (Comet Causeway): deep space. Soft nebulae, stars, ringed planets and
+        """Level 10 (Comet Causeway): deep space. Soft nebulae, stars, ringed planets and
         cratered moons, and a glowing rainbow ribbon road winding across the map (the
         network rides on top of it). Stars twinkle, sparkles race along the road and the
         odd shooting star streaks by."""
@@ -3468,6 +3472,221 @@ class NetworkGameUI:
                                  (hx - g * 90, hy - g * 34), (hx - (g + 0.09) * 90, hy - (g + 0.09) * 34), 3)
         pen.flush(surface, rect.topleft)
 
+    def _render_rooftops(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Level 4 (Midnight Rooftops): the town's flat roofs from above at night, dark streets
+        between them, a big moon in the clearest corner. Skylights glow (a few flicker on and
+        off), chimneys smoke and the antennas' red lights blink."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"rooftops-{w}x{h}")
+        clearance = self._backdrop_clearance(rect)
+
+        for y in range(h):  # moonlit streets: deep indigo, a touch lighter at the bottom
+            pygame.draw.line(surf, lerp_colour((24, 26, 52), (34, 34, 66), y / max(1, h - 1)), (0, y), (w, y))
+        for gx in range(int(rng.uniform(60, 140)), w, 230):  # a street grid, with dashed centre lines
+            pygame.draw.line(surf, (40, 42, 74), (gx, 0), (gx, h), 26)
+            for y in range(0, h, 26):
+                pygame.draw.line(surf, (92, 90, 110), (gx, y), (gx, y + 11), 2)
+        for gy in range(int(rng.uniform(60, 120)), h, 210):
+            pygame.draw.line(surf, (40, 42, 74), (0, gy), (w, gy), 26)
+            for x in range(0, w, 26):
+                pygame.draw.line(surf, (92, 90, 110), (x, gy), (x + 11, gy), 2)
+
+        taken: list = []
+        moon = None  # the moon in whichever corner is clearest of the network
+        best = None
+        for cx, cy in ((90, 90), (w - 90, 90), (90, h - 90), (w - 90, h - 90)):
+            c = clearance(cx, cy) - 58
+            if best is None or c > best[0]:
+                best = (c, cx, cy)
+        if best and best[0] > 0:
+            _, mx, my = best
+            taken.append((mx, my, 58))
+            glow = pygame.Surface((240, 240), pygame.SRCALPHA)
+            for k in range(10, 0, -1):
+                pygame.draw.circle(glow, (200, 214, 255, 9), (120, 120), 40 + k * 8)
+            surf.blit(glow, (mx - 120, my - 120))
+            pygame.draw.circle(surf, OUTLINE, (mx, my), 44)
+            pygame.draw.circle(surf, (246, 244, 222), (mx, my), 41)
+            for dx, dy, cr in ((-12, -8, 9), (14, 6, 7), (-4, 16, 5), (10, -18, 4)):
+                pygame.draw.circle(surf, (222, 218, 196), (mx + dx, my + dy), cr)
+            moon = (mx, my)
+
+        roofs = self._scatter(rng, w, h, max(8, w * h // 42000), (24, 40), clearance, taken,
+                              lambda x, y, r: [(x, y, r * 1.12 + 4)], gap=10)
+        tanks = self._scatter(rng, w, h, max(2, w * h // 220000), (14, 18), clearance, taken,
+                              lambda x, y, r: [(x, y - 10, r + 6), (x, y + 10, r)])
+        flicker, smoke, beacons = [], [], []
+        for x, y, r in roofs:
+            roof = pygame.Rect(0, 0, r * 1.6, r * 1.25)
+            roof.center = (x, y)
+            col = rng.choice([(70, 76, 110), (86, 74, 100), (62, 84, 104), (92, 86, 96)])
+            pygame.draw.rect(surf, (16, 18, 36), roof.move(5, 6), border_radius=4)  # shadow
+            pygame.draw.rect(surf, OUTLINE, roof.inflate(6, 6), border_radius=5)
+            pygame.draw.rect(surf, lerp_colour(col, (255, 255, 255), 0.18), roof, border_radius=4)  # parapet
+            pygame.draw.rect(surf, col, roof.inflate(-8, -8), border_radius=3)
+            for k in range(rng.randint(1, 2)):  # skylights, glowing
+                sky = pygame.Rect(0, 0, r * 0.42, r * 0.3)
+                sky.center = (x + rng.uniform(-r * 0.4, r * 0.4), y + rng.uniform(-r * 0.3, r * 0.3))
+                lit = rng.random() < 0.7
+                pygame.draw.rect(surf, OUTLINE, sky.inflate(4, 4), border_radius=2)
+                pygame.draw.rect(surf, (255, 214, 120) if lit else (40, 46, 72), sky, border_radius=2)
+                pygame.draw.line(surf, OUTLINE, sky.midtop, sky.midbottom, 1)
+                if rng.random() < 0.35:
+                    flicker.append((sky, rng.uniform(0, 30), rng.uniform(3, 7)))
+            kind = rng.random()
+            if kind < 0.45:  # a chimney, smoking
+                ch = pygame.Rect(0, 0, r * 0.26, r * 0.26)
+                ch.center = (roof.right - r * 0.3, roof.y + r * 0.3)
+                pygame.draw.rect(surf, OUTLINE, ch.inflate(4, 4))
+                pygame.draw.rect(surf, (150, 80, 70), ch)
+                pygame.draw.rect(surf, (30, 26, 34), ch.inflate(-ch.w * 0.5, -ch.h * 0.5))
+                smoke.append((ch.centerx, ch.centery))
+            elif kind < 0.8:  # an aerial with a blinking red light
+                ax, ay = roof.x + r * 0.35, roof.y + r * 0.35
+                pygame.draw.line(surf, OUTLINE, (ax - r * 0.25, ay), (ax + r * 0.25, ay), 3)
+                pygame.draw.line(surf, OUTLINE, (ax - r * 0.18, ay + 6), (ax + r * 0.18, ay + 6), 2)
+                pygame.draw.circle(surf, (120, 40, 50), (ax, ay), 3)
+                beacons.append((ax, ay, rng.uniform(0, 6.28)))
+            else:  # an air-con box
+                ac = pygame.Rect(0, 0, r * 0.4, r * 0.32)
+                ac.bottomright = (roof.right - 8, roof.bottom - 8)
+                pygame.draw.rect(surf, OUTLINE, ac.inflate(4, 4), border_radius=2)
+                pygame.draw.rect(surf, (176, 182, 196), ac, border_radius=2)
+                pygame.draw.circle(surf, (110, 116, 132), ac.center, ac.h * 0.32)
+        for x, y, r in tanks:  # water towers on stilts
+            for dx in (-r * 0.6, r * 0.6):
+                pygame.draw.line(surf, OUTLINE, (x + dx, y - 6), (x + dx * 1.2, y + 18), 3)
+            pygame.draw.ellipse(surf, (16, 18, 36), (x - r, y + 12, r * 2, 10))
+            body = pygame.Rect(0, 0, r * 2, r * 1.5)
+            body.midbottom = (x, y + 2)
+            pygame.draw.rect(surf, OUTLINE, body.inflate(4, 4), border_radius=6)
+            pygame.draw.rect(surf, (128, 96, 76), body, border_radius=5)
+            for k in range(1, 3):
+                pygame.draw.line(surf, (96, 70, 56), (body.x, body.y + body.h * k / 3), (body.right, body.y + body.h * k / 3), 2)
+            roof = [(body.x - 3, body.y), (body.right + 3, body.y), (x, body.y - r * 0.8)]
+            pygame.draw.polygon(surf, (92, 70, 60), roof)
+            pygame.draw.polygon(surf, OUTLINE, roof, 2)
+        return surf, {"flicker": flicker, "smoke": smoke, "beacons": beacons, "moon": moon}
+
+    def _animate_rooftops(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        t = self.elapsed
+        ox, oy = rect.topleft
+        for sky, phase, period in extra["flicker"]:  # someone switching their light off and on
+            if (t + phase) % period < 0.9:
+                pygame.draw.rect(surface, (40, 46, 72), sky.move(ox, oy), border_radius=2)
+                pygame.draw.line(surface, OUTLINE, (sky.centerx + ox, sky.y + oy), (sky.centerx + ox, sky.bottom + oy), 1)
+        pen = _FxPen(rect.size)
+        if extra["moon"] is not None:  # the moon's halo breathing
+            mx, my = extra["moon"]
+            pen.circle((210, 220, 255, int(26 + 14 * math.sin(t * 0.8))), (mx, my), 58, 8)
+        for k, (x, y) in enumerate(extra["smoke"]):
+            for j in range(4):
+                f = (t * 0.22 + j / 4 + k * 0.21) % 1.0
+                pen.circle((150, 150, 176, int(110 * (1 - f))), (x + f * 30 + math.sin(t + j) * 4, y - f * 46), 4 + 10 * f)
+        for x, y, phase in extra["beacons"]:
+            if math.sin(t * 2.2 + phase) > 0.55:
+                pen.circle((255, 70, 80, 90), (x, y), 9)
+        pen.flush(surface, rect.topleft)
+        for x, y, phase in extra["beacons"]:
+            if math.sin(t * 2.2 + phase) > 0.55:
+                pygame.draw.circle(surface, (255, 90, 96), (ox + x, oy + y), 3)
+
+    def _render_sky(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
+        """Level 9 (Cloud Kingdom): islands floating in a bright sky above the storm. Grassy
+        tops with rocky roots hanging below, little trees and cottages, cloud banks, a faint
+        rainbow; puffs of cloud drift by, wind streaks blow across and balloons float past."""
+        w, h = rect.size
+        surf = pygame.Surface((w, h))
+        rng = random.Random(f"sky-{w}x{h}")
+        clearance = self._backdrop_clearance(rect)
+
+        for y in range(h):  # deep blue up top to a hazy white near the bottom
+            pygame.draw.line(surf, lerp_colour((112, 170, 236), (206, 228, 248), y / max(1, h - 1)), (0, y), (w, y))
+        haze = pygame.Surface((w, h), pygame.SRCALPHA)
+        rx, ry = rng.uniform(w * 0.2, w * 0.8), h * 1.15  # a faint rainbow, mostly off the bottom
+        for i, col in enumerate(self.SPACE_ROAD):
+            pygame.draw.circle(haze, (*col, 34), (rx, ry), h * 0.75 - i * 9, 9)
+        for _ in range(max(6, w * h // 90000)):  # soft cloud banks, far away
+            cx, cy, big = rng.uniform(0, w), rng.uniform(0, h), rng.uniform(60, 130)
+            for k in range(7):
+                pygame.draw.circle(haze, (255, 255, 255, 40),
+                                   (cx + rng.uniform(-big, big), cy + rng.uniform(-big * 0.25, big * 0.25)),
+                                   big * rng.uniform(0.3, 0.6))
+        surf.blit(haze, (0, 0))
+
+        taken: list = []
+        islands = self._scatter(rng, w, h, max(5, w * h // 80000), (26, 46), clearance, taken,
+                                lambda x, y, r: [(x - r * 0.7, y, r * 0.75), (x + r * 0.7, y, r * 0.75),
+                                                 (x, y + r * 0.55, r * 0.7), (x, y - r * 0.5, r * 0.55)], gap=12)
+        for k, (x, y, r) in enumerate(sorted(islands, key=lambda p: p[1])):
+            # the rocky root hanging underneath, then the grassy top
+            root = [(x - r * 1.25, y), (x - r * 0.8, y + r * 0.5), (x - r * 0.3, y + r * 0.7),
+                    (x, y + r * 1.15), (x + r * 0.35, y + r * 0.75), (x + r * 0.9, y + r * 0.45), (x + r * 1.25, y)]
+            pygame.draw.polygon(surf, (126, 98, 84), root)
+            pygame.draw.polygon(surf, (100, 76, 66), [(x - r * 0.3, y + r * 0.2), (x, y + r * 1.15), (x + r * 0.2, y + r * 0.3)])
+            pygame.draw.polygon(surf, OUTLINE, root, 3)
+            top = pygame.Rect(0, 0, r * 2.6, r * 0.9)
+            top.center = (x, y)
+            pygame.draw.ellipse(surf, OUTLINE, top.inflate(6, 6))
+            pygame.draw.ellipse(surf, (96, 176, 92), top)
+            pygame.draw.ellipse(surf, (132, 206, 112), top.inflate(-top.w * 0.25, -top.h * 0.4).move(-r * 0.15, -r * 0.08))
+            if k % 3 == 0:  # a little cottage
+                hx = x + r * 0.35
+                wall = pygame.Rect(0, 0, r * 0.55, r * 0.4)
+                wall.midbottom = (hx, y + r * 0.05)
+                pygame.draw.rect(surf, OUTLINE, wall.inflate(4, 4))
+                pygame.draw.rect(surf, (250, 240, 220), wall)
+                pygame.draw.rect(surf, (90, 150, 220), wall.inflate(-wall.w * 0.6, -wall.h * 0.5))
+                roof = [(wall.x - 4, wall.y), (wall.right + 4, wall.y), (hx, wall.y - r * 0.38)]
+                pygame.draw.polygon(surf, (222, 92, 84), roof)
+                pygame.draw.polygon(surf, OUTLINE, roof, 2)
+            for j in range(1 if k % 3 == 0 else 2):  # round trees
+                tx = x - r * 0.45 + j * r * 0.7
+                pygame.draw.line(surf, OUTLINE, (tx, y + 2), (tx, y - r * 0.3), 4)
+                pygame.draw.circle(surf, OUTLINE, (tx, y - r * 0.42), r * 0.26 + 2)
+                pygame.draw.circle(surf, rng.choice([(70, 150, 84), (60, 136, 90), (86, 164, 80)]), (tx, y - r * 0.42), r * 0.26)
+                pygame.draw.circle(surf, (150, 214, 130), (tx - r * 0.08, y - r * 0.5), r * 0.08)
+            # a little waterfall spilling off the edge of the odd island
+            if k % 4 == 1:
+                fx = x - r * 0.9
+                pygame.draw.line(surf, (200, 232, 255), (fx, y + 2), (fx - 2, y + r * 0.7), 4)
+                pygame.draw.line(surf, (255, 255, 255), (fx + 1, y + 2), (fx - 1, y + r * 0.6), 1)
+
+        puffs = [(rng.uniform(0, w), rng.uniform(0, h), rng.uniform(18, 34), rng.uniform(6, 14))
+                 for _ in range(max(5, w * h // 140000))]
+        streaks = [(rng.uniform(0, w), rng.uniform(0, h), rng.uniform(60, 130), rng.uniform(30, 70))
+                   for _ in range(max(14, w * h // 40000))]
+        balloons = [(rng.uniform(0, 1), rng.uniform(0.15, 0.85), rng.uniform(5, 9),
+                     rng.choice([(236, 92, 104), (250, 196, 70), (120, 170, 240)])) for _ in range(2)]
+        return surf, {"puffs": puffs, "streaks": streaks, "balloons": balloons}
+
+    def _animate_sky(self, surface: pygame.Surface, rect: pygame.Rect, extra: dict) -> None:
+        t = self.elapsed
+        ox, oy = rect.topleft
+        w, h = rect.size
+        pen = _FxPen(rect.size)
+        for x0, y, length, speed in extra["streaks"]:  # wind blowing across
+            x = (x0 + t * speed * 3) % (w + length * 2) - length
+            wob = math.sin(t * 1.5 + x0) * 4
+            pen.line((255, 255, 255, 90), (x, y + wob), (x + length, y + wob * 0.4), 2)
+        for x0, y, size, speed in extra["puffs"]:  # little clouds drifting by
+            x = (x0 + t * speed) % (w + size * 4) - size * 2
+            for dx, dy, r in ((0, 0, 1.0), (-0.9, 0.25, 0.7), (0.9, 0.2, 0.75), (0.3, -0.45, 0.65)):
+                pen.circle((255, 255, 255, 150), (x + dx * size, y + dy * size), r * size)
+        pen.flush(surface, rect.topleft)
+        for u0, v, speed, col in extra["balloons"]:  # hot-air balloons floating past
+            x = ox + ((u0 * (w + 80) + t * speed) % (w + 80)) - 40
+            y = oy + v * h + math.sin(t * 0.7 + u0 * 9) * 6
+            pygame.draw.line(surface, OUTLINE, (x - 8, y + 10), (x - 5, y + 22), 2)
+            pygame.draw.line(surface, OUTLINE, (x + 8, y + 10), (x + 5, y + 22), 2)
+            pygame.draw.rect(surface, OUTLINE, (x - 7, y + 21, 14, 10), border_radius=2)
+            pygame.draw.rect(surface, (176, 120, 70), (x - 5, y + 23, 10, 6), border_radius=2)
+            pygame.draw.circle(surface, OUTLINE, (x, y), 16)
+            pygame.draw.circle(surface, col, (x, y), 14)
+            pygame.draw.ellipse(surface, (255, 255, 255), (x - 4, y - 14, 8, 28), 2)
+            pygame.draw.circle(surface, lerp_colour(col, (255, 255, 255), 0.5), (x - 6, y - 6), 4)
+
     def _render_storm(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
         """Level 3: a dark, rain-lashed town green with puddles, pines and street lamps."""
         w, h = rect.size
@@ -3588,7 +3807,7 @@ class NetworkGameUI:
         pygame.draw.rect(surf, OUTLINE, rect, 2, border_radius=2)
 
     def _render_port(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 4: a container port from above. A concrete yard with slab joints and
+        """Level 5: a container port from above. A concrete yard with slab joints and
         painted lanes, stacks of shipping containers under gantry cranes, and the harbour
         along the top where a container ship and a tug go by."""
         w, h = rect.size
@@ -3735,7 +3954,7 @@ class NetworkGameUI:
             pygame.draw.rect(surface, OUTLINE, trolley, 2, border_radius=2)
 
     def _render_flood(self, rect: pygame.Rect) -> tuple[pygame.Surface, dict]:
-        """Level 5: a flooded seaside town at sunset; rooftops and treetops poke out of
+        """Level 6: a flooded seaside town at sunset; rooftops and treetops poke out of
         the water, junk floats about and a lighthouse sweeps its beam over everything."""
         w, h = rect.size
         surf = pygame.Surface((w, h))
@@ -4838,6 +5057,10 @@ class NetworkGameUI:
         body = pygame.Rect(0, 0, int(38 * s / squash), int(26 * s * squash))
         body.midbottom = (int(x), int(y + 26 * s))
         pygame.draw.ellipse(surface, fur, body)
+        if CAT_COATS[coat].get("muzzle"):  # tuxedo: a white bib down the front
+            bib = pygame.Rect(0, 0, max(2, int(16 * s)), max(2, int(18 * s * squash)))
+            bib.midbottom = body.midbottom
+            pygame.draw.ellipse(surface, CAT_COATS[coat]["muzzle"], bib)
         pygame.draw.ellipse(surface, OUTLINE, body, 2)
         for dx in (-8, 8):
             paw = pygame.Rect(0, 0, max(2, int(11 * s)), max(2, int(7 * s)))

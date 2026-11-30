@@ -20,6 +20,12 @@ CAT_COATS: dict[str, dict] = {
     "siamese": {"fur": (240, 228, 206), "light": (122, 92, 72),   "stripes": (122, 92, 72),   "ears": (98, 72, 56), "eyes": (96, 176, 246)},
     "white":   {"fur": (250, 250, 252), "light": (255, 222, 226), "stripes": (214, 216, 226), "ears": None,         "eyes": (246, 170, 60)},
     "grey":    {"fur": (160, 160, 164), "light": (214, 214, 218), "stripes": (88, 88, 96),    "ears": None,         "eyes": (120, 226, 170)},
+    # calico (Midnight Rooftops): white with orange and black patches ("patches": left, right)
+    "calico":  {"fur": (250, 244, 234), "light": (255, 232, 222), "stripes": (236, 146, 60),  "ears": None,         "eyes": (240, 196, 70),
+                "patches": ((236, 146, 60), (58, 52, 60))},
+    # tuxedo (Cloud Kingdom): black with a white muzzle, chest and paws
+    "tuxedo":  {"fur": (46, 46, 58),    "light": (248, 248, 252), "stripes": (46, 46, 58),    "ears": None,         "eyes": (140, 226, 110),
+                "muzzle": (248, 248, 252)},
     # space cat: purple, in a glass bubble helmet
     "cosmic":  {"fur": (178, 132, 228), "light": (222, 198, 248), "stripes": (118, 78, 178),  "ears": None,         "eyes": (120, 250, 220),
                 "helmet": True},
@@ -75,6 +81,17 @@ BIRD_SPECIES: dict[str, dict] = {
         "bars": (250, 130, 70), "head": (196, 208, 224), "neck": ((84, 196, 172), (164, 128, 224)),
         "tail": (170, 180, 200), "beak": (248, 168, 48), "legs": (120, 130, 150), "helmet": True,
         "ack": {"body": (170, 236, 192), "chest": (214, 250, 226), "wing": (80, 196, 128)},
+    },
+    "owl": {  # a barn-brown owl: round face disc, ear tufts, big amber eyes, little hooked beak
+        "body": (150, 108, 70), "chest": (238, 218, 178), "wing": (118, 84, 54), "bars": (238, 218, 178),
+        "head": (150, 108, 70), "tail": (110, 78, 50), "beak": (236, 186, 90), "legs": (226, 196, 140),
+        "face": (242, 228, 200), "eyes": (252, 176, 40),
+        "ack": {"body": (86, 162, 110), "head": (86, 162, 110), "wing": (56, 140, 90), "tail": (50, 124, 80)},
+    },
+    "swift": {  # a sooty swift: long scythe wings, forked tail, pale throat
+        "body": (70, 68, 84), "chest": (214, 208, 204), "wing": (50, 50, 66), "head": (70, 68, 84),
+        "tail": (46, 46, 60), "beak": (40, 40, 50), "legs": (90, 88, 100),
+        "ack": {"body": (70, 160, 110), "head": (70, 160, 110), "wing": (48, 136, 90), "tail": (40, 120, 80)},
     },
     "kingfisher": {
         "body": (34, 128, 196), "chest": (246, 138, 54), "wing": (26, 100, 172),
@@ -478,7 +495,8 @@ class CartoonSpriteBank:
         body_col, chest_col, wing_col = pal["body"], pal["chest"], pal["wing"]
         head_col = pal.get("head", body_col)
 
-        tail_pts = [(12, 38), (28, 42), (24, 52), (8, 50)]
+        tail_pts = ([(26, 40), (4, 34), (14, 45), (2, 56), (26, 50)] if species == "swift"  # forked
+                    else [(12, 38), (28, 42), (24, 52), (8, 50)])
         pygame.draw.polygon(surf, pal["tail"], tail_pts)
         if pal.get("tail_tip"):
             pygame.draw.polygon(surf, pal["tail_tip"], [(8, 50), (12, 44), (14, 51)])
@@ -511,8 +529,14 @@ class CartoonSpriteBank:
             pygame.draw.arc(surf, pal["neck"][0], (48, 22, 22, 24), -1.1, 1.5, 6)
             pygame.draw.arc(surf, pal["neck"][1], (46, 24, 20, 22), -0.9, 1.2, 4)
 
+        if species == "owl":  # ear tufts, behind the head
+            for tuft in ([(54, 20), (52, 5), (61, 15)], [(68, 15), (74, 3), (75, 18)]):
+                pygame.draw.polygon(surf, head_col, tuft)
+                pygame.draw.polygon(surf, OUTLINE, tuft, 3)
         pygame.draw.circle(surf, head_col, (64, 26), 13)
-        if pal.get("face"):  # puffin's white face patch / robin's red face
+        if species == "owl":  # the round face disc
+            pygame.draw.circle(surf, pal["face"], (66, 27), 11)
+        elif pal.get("face"):  # puffin's white face patch / robin's red face
             pygame.draw.ellipse(surf, pal["face"], (60, 18, 16, 16))
         if species == "pelican":  # little tuft on the crown
             pygame.draw.lines(surf, OUTLINE, False, [(58, 15), (55, 8), (62, 13)], 3)
@@ -531,6 +555,10 @@ class CartoonSpriteBank:
             bill = [(74, 22), (95, 27), (94, 31), (74, 29)]
             pygame.draw.polygon(surf, pal["beak"], bill)
             pygame.draw.polygon(surf, OUTLINE, bill, 3)
+        elif species == "owl":  # short hooked beak between the eyes, pointing down
+            beak = [(64, 28), (70, 28), (67, 35)]
+            pygame.draw.polygon(surf, pal["beak"], beak)
+            pygame.draw.polygon(surf, OUTLINE, beak, 2)
         elif species == "duck":  # flat rounded bill
             bill = pygame.Rect(73, 22, 18, 9)
             pygame.draw.rect(surf, pal["beak"], bill, border_radius=4)
@@ -546,9 +574,16 @@ class CartoonSpriteBank:
             pygame.draw.polygon(surf, OUTLINE, beak, 3)
             pygame.draw.circle(surf, WHITE, (74, 24), 3)
 
-        pygame.draw.circle(surf, WHITE, (67, 23), 5)
-        pygame.draw.circle(surf, OUTLINE, (68, 23), 3)
-        pygame.draw.circle(surf, WHITE, (69, 22), 1)
+        if species == "owl":  # two big round eyes, facing out
+            for ex in (61, 72):
+                pygame.draw.circle(surf, pal["eyes"], (ex, 23), 5)
+                pygame.draw.circle(surf, OUTLINE, (ex, 23), 5, 2)
+                pygame.draw.circle(surf, OUTLINE, (ex + 1, 23), 2)
+                pygame.draw.circle(surf, WHITE, (ex + 2, 22), 1)
+        else:
+            pygame.draw.circle(surf, WHITE, (67, 23), 5)
+            pygame.draw.circle(surf, OUTLINE, (68, 23), 3)
+            pygame.draw.circle(surf, WHITE, (69, 22), 1)
         if species == "seagull":  # stern little brow
             pygame.draw.line(surf, OUTLINE, (62, 17), (71, 19), 3)
         if pal.get("helmet"):  # glass bubble helmet over the head (a separate layer so the glass blends)
@@ -567,6 +602,9 @@ class CartoonSpriteBank:
             bar1, bar2 = ((28, 44), (44, 44)), ((30, 49), (42, 49))
             tip = [(20, 52), (38, 54), (35, 49), (24, 48)]
 
+        if species == "swift":  # long scythe wings, swept back past the tail
+            wing = [(wing[0][0] + 2, wing[0][1])] + [(x - 12, y + (-4 if wing_frame == 0 else 4 if wing_frame == 2 else 0))
+                                                     for x, y in wing[1:3]] + wing[3:]
         pygame.draw.polygon(surf, wing_col, wing)
         if pal.get("wing_tip"):
             pygame.draw.polygon(surf, pal["wing_tip"], tip)
@@ -588,17 +626,29 @@ class CartoonSpriteBank:
 
         left_ear = [(cx - 20, cy - 6), (cx - 22, cy - 28), (cx - 4, cy - 16)]
         right_ear = [(cx + 20, cy - 6), (cx + 22, cy - 28), (cx + 4, cy - 16)]
-        for ear in (left_ear, right_ear):
-            pygame.draw.polygon(surf, ear_fur, ear)
+        patches = c.get("patches")
+        for k, ear in enumerate((left_ear, right_ear)):
+            pygame.draw.polygon(surf, patches[k] if patches else ear_fur, ear)
             pygame.draw.polygon(surf, OUTLINE, ear, 4)
         pygame.draw.polygon(surf, inner_ear, [(cx - 17, cy - 10), (cx - 18, cy - 22), (cx - 8, cy - 15)])
         pygame.draw.polygon(surf, inner_ear, [(cx + 17, cy - 10), (cx + 18, cy - 22), (cx + 8, cy - 15)])
 
         pygame.draw.ellipse(surf, fur, (cx - 22, cy - 18, 44, 36))
+        if patches:  # calico: an orange patch over one eye, a black one over the other (kept inside the head)
+            patch = pygame.Surface((s, s), pygame.SRCALPHA)
+            pygame.draw.ellipse(patch, patches[0], (cx - 26, cy - 22, 26, 24))
+            pygame.draw.ellipse(patch, patches[1], (cx + 4, cy - 22, 22, 18))
+            mask = pygame.Surface((s, s), pygame.SRCALPHA)
+            pygame.draw.ellipse(mask, (255, 255, 255, 255), (cx - 22, cy - 18, 44, 36))
+            patch.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            surf.blit(patch, (0, 0))
+        if c.get("muzzle"):  # tuxedo: a white muzzle and chin
+            pygame.draw.ellipse(surf, c["muzzle"], (cx - 13, cy - 1, 26, 18))
         pygame.draw.ellipse(surf, OUTLINE, (cx - 22, cy - 18, 44, 36), 4)
 
-        for sx in (-6, 0, 6):
-            pygame.draw.line(surf, c["stripes"], (cx + sx, cy - 16), (cx + sx, cy - 10), 3)
+        if not patches and not c.get("muzzle"):
+            for sx in (-6, 0, 6):
+                pygame.draw.line(surf, c["stripes"], (cx + sx, cy - 16), (cx + sx, cy - 10), 3)
 
         for ex in (cx - 9, cx + 9):
             pygame.draw.ellipse(surf, c["eyes"], (ex - 5, cy - 6, 10, 10))

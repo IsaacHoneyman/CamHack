@@ -35,7 +35,8 @@ NAMES = ["Ana", "Ben", "Cleo", "Dev", "Eli", "Fay", "Gus", "Hana", "Ivy", "Jay",
 THEMES = {0: ("robin", "tabby", "the park"), 1: ("seagull", "cream", "the beach"),
           2: ("kingfisher", "grey", "the town green"), 3: ("pelican", "white", "the port"),
           4: ("duck", "blue", "the flooded town"), 5: ("puffin", "siamese", "the mountain pass"),
-          7: ("crow", "black", "the volcano"), 8: ("astro", "cosmic", "the comet road")}
+          7: ("crow", "black", "the volcano"), 8: ("astro", "cosmic", "the comet road"),
+          9: ("owl", "calico", "the rooftops"), 10: ("swift", "tuxedo", "the sky islands")}
 BOT_RUNS = 9
 
 

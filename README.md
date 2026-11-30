@@ -61,16 +61,18 @@ own par to beat. Still hungry? **Random Flight** makes you a fresh practice map 
 
 ### Levels
 
-A tutorial and eight levels, each with its own scenery, music, messenger bird and cat:
+A tutorial and ten levels, each with its own scenery, music, messenger bird and cat:
 
 1. **A Walk in the Park** (robins)
 2. **Seagull Shore** (seagulls)
 3. **Thunder Green** (kingfishers, in a storm)
-4. **Container Port** (pelicans, and now two HQs)
-5. **Sunset Flood** (ducks, three HQs)
-6. **Blizzard Pass** (puffins, one HQ behind a bottleneck)
-7. **Volcano Ridge** (crows)
-8. **Comet Causeway**: out in space, with helmeted pigeons and helmeted cats
+4. **Midnight Rooftops** (owls, and everyone keeps nodding off)
+5. **Container Port** (pelicans, and now two HQs)
+6. **Sunset Flood** (ducks, three HQs)
+7. **Blizzard Pass** (puffins, one HQ behind a bottleneck)
+8. **Volcano Ridge** (crows)
+9. **Cloud Kingdom** (swifts, on islands in the sky)
+10. **Comet Causeway**: out in space, with helmeted pigeons and helmeted cats
 
 ...plus the **Daily Flight**, generated fresh every day, and endless **Random Flight** practice maps.
 

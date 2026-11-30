@@ -21,7 +21,7 @@ know any of that to play.
 
 ### Features
 
-- A hands-on tutorial (**Pigeon School**) and **8 levels**, from a park to a volcano to a rainbow road through space
+- A hands-on tutorial (**Pigeon School**) and **10 levels**, from a park to moonlit rooftops, a volcano, islands in the sky and a rainbow road through space
 - A different messenger bird and cat on every level (yes, space pigeons wear helmets)
 - One to three HQs, sleepy people, hungry cats and limited line capacity, all getting tougher as you go
 - Star ratings on every level, plus a **best total** to beat across all of them

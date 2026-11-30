@@ -16,7 +16,8 @@ CREDITS: list[tuple[str, str]] = [
     ("name", "Isaac James Honeyman"),
     ("gap", ""),
     ("head", "Starring"),
-    ("name", "Pigeons, robins, seagulls, kingfishers, pelicans, ducks, puffins, crows and space pigeons"),
+    ("name", "Pigeons, robins, seagulls, kingfishers, owls, pelicans, ducks, puffins, crows, swifts"),
+    ("name", "...and space pigeons"),
     ("small", "...and the cats (boo)"),
     ("gap", ""),
     ("head", "Built with"),
@@ -59,7 +60,7 @@ CREDITS: list[tuple[str, str]] = [
     ("gap", ""),
     ("head", "Thanks for playing!"),
 ]
-BIRDS = ("pigeon", "robin", "seagull", "kingfisher", "puffin", "pelican", "duck", "crow", "astro")
+BIRDS = ("pigeon", "robin", "seagull", "kingfisher", "owl", "puffin", "pelican", "duck", "crow", "swift", "astro")
 CREDITS_SPEED = 55.0  # pixels per second the credits scroll
 
 
@@ -314,6 +315,7 @@ PREVIEW_COLOURS = {
     0: ((104, 178, 92), (78, 146, 74)), 1: ((236, 210, 152), (64, 156, 206)), 2: ((60, 90, 76), (44, 68, 60)),
     3: ((96, 116, 138), (70, 88, 108)), 4: ((84, 126, 164), (238, 150, 96)), 5: ((222, 232, 246), (180, 200, 228)),
     6: ((44, 82, 64), (34, 66, 52)), 7: ((60, 42, 46), (232, 98, 44)), 8: ((38, 24, 66), (120, 86, 200)),
+    9: ((30, 32, 60), (74, 78, 112)), 10: ((150, 196, 240), (110, 182, 100)),
 }
 PREVIEW_W = 340
 
@@ -362,7 +364,17 @@ def _level_preview(ui, index: int, width: int = PREVIEW_W) -> pygame.Surface:
     elif lvl.theme == 4:  # sunset sky over the flood
         pygame.draw.rect(card, accent, (map_r.x, map_r.y, map_r.w, 26), border_top_left_radius=10,
                          border_top_right_radius=10)
-    for _ in range(36 if lvl.theme in (5, 8) else 14):  # snow / stars / tufts: small, so never mistaken for people
+    if lvl.theme == 9:  # rooftops: flat roofs dotted about, with a lit skylight each
+        for _ in range(12):
+            x, y = rng.uniform(map_r.x + 8, map_r.right - 24), rng.uniform(map_r.y + 8, map_r.bottom - 20)
+            pygame.draw.rect(card, accent, (x, y, 16, 12), border_radius=2)
+            pygame.draw.rect(card, (255, 214, 120), (x + 4, y + 3, 5, 4))
+    elif lvl.theme == 10:  # sky: little floating islands
+        for _ in range(9):
+            x, y = rng.uniform(map_r.x + 10, map_r.right - 20), rng.uniform(map_r.y + 10, map_r.bottom - 14)
+            pygame.draw.polygon(card, (126, 98, 84), [(x - 9, y), (x, y + 9), (x + 9, y)])
+            pygame.draw.ellipse(card, accent, (x - 10, y - 3, 20, 7))
+    for _ in range(36 if lvl.theme in (5, 8) else 0 if lvl.theme in (9, 10) else 14):  # snow / stars / tufts
         x, y = rng.uniform(map_r.x + 6, map_r.right - 6), rng.uniform(map_r.y + 30, map_r.bottom - 6)
         if lvl.theme in (5, 8):
             pygame.draw.circle(card, (255, 255, 255), (int(x), int(y)), 1)

@@ -20,7 +20,7 @@ class Level:
     tagline: str = ""      # one-liner shown on the level card
     cat_stay: tuple[int, int] = (3, 4)  # ticks a cat sits on a line (the first only lets in-flight pigeons by)
     cat_appetite: int = 1               # pigeons a cat snatches per tick
-    theme: int = 0         # backdrop: 0 park, 1 beach, 2 rainy town green, 3 container port, 4 sunset town, 5 blizzard, 6 chalkboard, 7 volcano, 8 space
+    theme: int = 0         # backdrop: 0 park, 1 beach, 2 rainy town green, 3 container port, 4 sunset town, 5 blizzard, 6 chalkboard, 7 volcano, 8 space, 9 night rooftops, 10 sky islands
     bird: str = "pigeon"   # messenger bird (game/sprites.py BIRD_SPECIES); every level has its own
     cat: str = "ginger"    # cat coat colour (game/sprites.py CAT_COATS); every level has its own
     tutorial: bool = False  # scripted lessons (game/tutorial.py) instead of random events
@@ -88,7 +88,7 @@ def tutorial() -> Level:
     )
 
 
-def level_one() -> Level:
+def park() -> Level:
     # Gentle start: two obvious ways across, rare cats, the odd nap.
     g = _build(
         {
@@ -120,7 +120,7 @@ def level_one() -> Level:
     )
 
 
-def level_two() -> Level:
+def beach() -> Level:
     # Ben's middle road is fast; Eli-Gus is a cat magnet. First crashes (rare).
     g = _build(
         {
@@ -163,7 +163,7 @@ def level_two() -> Level:
     )
 
 
-def level_three() -> Level:
+def green() -> Level:
     # A thunderstorm over the town green: one HQ like level 2, but a bigger map with more
     # cats. Ivy's middle road into HQ is wide but cat-prone, Fay is slow, and the flanks
     # (Ana-Dev-Hana, Cleo-Gus-Jay) are long but steady. Sits between levels 2 and 4.
@@ -216,7 +216,63 @@ def level_three() -> Level:
     )
 
 
-def level_six() -> Level:  # Blizzard Pass: one HQ behind a bottleneck
+def rooftops() -> Level:
+    # Midnight Rooftops: the sleepy level. One HQ and gentle cats, but people nod off about twice
+    # as often as anywhere else, so it's all about waking them (Awaken) and routing round
+    # whoever's asleep. Plenty of rooftop hops (cross-links) so there's always a way round.
+    g = _build(
+        {
+            "You":  (3.0, 70, 390),
+            "Ana":  (2.5, 240, 200),
+            "Ben":  (2.5, 240, 400),
+            "Cleo": (2.5, 240, 600),
+            "Dev":  (2.0, 440, 120),
+            "Eli":  (2.5, 440, 310),
+            "Fay":  (2.5, 440, 490),
+            "Gus":  (2.0, 440, 680),
+            "Hana": (2.5, 660, 220),
+            "Ivy":  (3.0, 660, 400),
+            "Jay":  (2.5, 660, 590),
+            "HQ":   (3.0, 900, 400),
+        },
+        [
+            ("You", "Ana", 2, 0.03),
+            ("You", "Ben", 3, 0.03),
+            ("You", "Cleo", 2, 0.03),
+            ("Ana", "Ben", 2, 0.03),
+            ("Ben", "Cleo", 2, 0.03),
+            ("Ana", "Dev", 2, 0.03),
+            ("Ana", "Eli", 2, 0.03),
+            ("Ben", "Eli", 2, 0.035),
+            ("Ben", "Fay", 2, 0.035),
+            ("Cleo", "Fay", 2, 0.03),
+            ("Cleo", "Gus", 2, 0.03),
+            ("Dev", "Eli", 1, 0.04),
+            ("Eli", "Fay", 2, 0.035),
+            ("Fay", "Gus", 1, 0.04),
+            ("Dev", "Hana", 2, 0.03),
+            ("Eli", "Hana", 2, 0.035),
+            ("Eli", "Ivy", 2, 0.035),
+            ("Fay", "Ivy", 2, 0.035),
+            ("Fay", "Jay", 2, 0.035),
+            ("Gus", "Jay", 2, 0.03),
+            ("Hana", "Ivy", 1, 0.04),
+            ("Ivy", "Jay", 1, 0.04),
+            ("Hana", "HQ", 2, 0.03),
+            ("Ivy", "HQ", 3, 0.04),
+            ("Jay", "HQ", 2, 0.03),
+        ],
+    )
+    return Level(
+        name="Level 4: Midnight Rooftops", key="rooftops",
+        tagline="Past midnight, and everyone's nodding off. Wake the sleepers or hop round them!",
+        graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
+        num_packets=15, ack_timeout=24, crash_chance=0.026, par_ticks=55,
+        theme=9, bird="owl", cat="calico",
+    )
+
+
+def blizzard() -> Level:  # Blizzard Pass: one HQ behind a bottleneck
     g = _build(
         {
             "You":  (4.0, 60, 390),
@@ -261,7 +317,7 @@ def level_six() -> Level:  # Blizzard Pass: one HQ behind a bottleneck
         ],
     )
     return Level(
-        name="Level 6: Blizzard Pass", key="blizzard",
+        name="Level 7: Blizzard Pass", key="blizzard",
         tagline="Over the pass: one HQ behind a bottleneck, a blizzard, hungry cats and sleepy people.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
         num_packets=20, ack_timeout=28, crash_chance=0.013, par_ticks=120,
@@ -269,7 +325,7 @@ def level_six() -> Level:  # Blizzard Pass: one HQ behind a bottleneck
     )
 
 
-def level_four() -> Level:
+def port() -> Level:
     # Two HQs (either counts). The middle (Ben, Ivy) can reach both but is slow and cat-prone;
     # the flanks are each a clean road to one HQ.
     g = _build(
@@ -314,7 +370,7 @@ def level_four() -> Level:
         ],
     )
     return Level(
-        name="Level 4: Container Port", key="port",
+        name="Level 5: Container Port", key="port",
         tagline="Two HQs now! Either one will do, so spread your pigeons over both.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["South HQ"]],
@@ -323,7 +379,7 @@ def level_four() -> Level:
     )
 
 
-def level_five() -> Level:
+def flood() -> Level:
     # Three HQs down the far coast; Kim and Lou are shared gateways.
     g = _build(
         {
@@ -375,7 +431,7 @@ def level_five() -> Level:
         ],
     )
     return Level(
-        name="Level 5: Sunset Flood", key="flood",
+        name="Level 6: Sunset Flood", key="flood",
         tagline="Three HQs across the flooded town. Any HQ counts: find the clear way in.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["Mid HQ"], g.nodes["South HQ"]],
@@ -384,8 +440,8 @@ def level_five() -> Level:
     )
 
 
-def level_seven() -> Level:
-    # The finale: everything at once. Two HQs, each behind a narrow gateway (Oz / Kim up north,
+def volcano() -> Level:
+    # Everything at once. Two HQs, each behind a narrow gateway (Oz / Kim up north,
     # Pia / Nia down south), longer trips, thin cross-links, more cats and more naps.
     g = _build(
         {
@@ -448,8 +504,8 @@ def level_seven() -> Level:
         ],
     )
     return Level(
-        name="Level 7: Volcano Ridge", key="volcano",
-        tagline="The last stretch: two HQs behind narrow gateways, and the ground is on fire.",
+        name="Level 8: Volcano Ridge", key="volcano",
+        tagline="Two HQs behind narrow gateways, and the ground is on fire.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["South HQ"]],
         num_packets=21, ack_timeout=34, crash_chance=0.013, par_ticks=145,
@@ -457,7 +513,83 @@ def level_seven() -> Level:
     )
 
 
-def level_eight() -> Level:
+def clouds() -> Level:
+    # Cloud Kingdom: islands in the sky. The short way across the middle (Ben, Eli/Fay, Ivy) is
+    # full of slow, dreamy islanders; round the edges the wind currents are wide and fast but
+    # the cats ride them. Two HQs (the Castle up top, the Tower below). Mixing fast and slow
+    # routes, and bringing the ACKs home a different way, is the trick.
+    g = _build(
+        {
+            "You":        (4.0, 60, 390),
+            "Ana":        (3.0, 190, 170),
+            "Ben":        (1.0, 190, 390),
+            "Cleo":       (3.0, 190, 610),
+            "Dev":        (2.5, 340, 100),
+            "Eli":        (1.5, 340, 290),
+            "Fay":        (1.5, 340, 490),
+            "Gus":        (2.5, 340, 680),
+            "Hana":       (3.0, 500, 200),
+            "Ivy":        (1.0, 500, 390),
+            "Jay":        (3.0, 500, 580),
+            "Kim":        (2.5, 650, 110),
+            "Lou":        (2.0, 650, 300),
+            "Max":        (2.0, 650, 480),
+            "Nia":        (2.5, 650, 670),
+            "Oz":         (3.0, 800, 230),
+            "Pia":        (3.0, 800, 550),
+            "Castle HQ":  (3.0, 940, 150),
+            "Tower HQ":   (3.0, 940, 630),
+        },
+        [
+            ("You", "Ana", 2, 0.035),
+            ("You", "Ben", 3, 0.03),
+            ("You", "Cleo", 2, 0.035),
+            ("Ana", "Ben", 1, 0.05),
+            ("Ben", "Cleo", 1, 0.05),
+            ("Ana", "Dev", 3, 0.06),
+            ("Ana", "Eli", 2, 0.04),
+            ("Ben", "Eli", 2, 0.035),
+            ("Ben", "Fay", 2, 0.035),
+            ("Cleo", "Fay", 2, 0.04),
+            ("Cleo", "Gus", 3, 0.06),
+            ("Dev", "Eli", 1, 0.05),
+            ("Fay", "Gus", 1, 0.05),
+            ("Dev", "Hana", 3, 0.06),
+            ("Eli", "Hana", 2, 0.04),
+            ("Eli", "Ivy", 2, 0.035),
+            ("Fay", "Ivy", 2, 0.035),
+            ("Fay", "Jay", 2, 0.04),
+            ("Gus", "Jay", 3, 0.06),
+            ("Hana", "Kim", 3, 0.06),
+            ("Hana", "Lou", 2, 0.04),
+            ("Ivy", "Lou", 2, 0.035),
+            ("Ivy", "Max", 2, 0.035),
+            ("Jay", "Max", 2, 0.04),
+            ("Jay", "Nia", 3, 0.06),
+            ("Kim", "Lou", 1, 0.05),
+            ("Max", "Nia", 1, 0.05),
+            ("Kim", "Oz", 2, 0.045),
+            ("Lou", "Oz", 2, 0.04),
+            ("Max", "Pia", 2, 0.04),
+            ("Nia", "Pia", 2, 0.045),
+            ("Oz", "Pia", 1, 0.05),
+            ("Kim", "Castle HQ", 3, 0.06),
+            ("Oz", "Castle HQ", 2, 0.04),
+            ("Pia", "Tower HQ", 2, 0.04),
+            ("Nia", "Tower HQ", 3, 0.06),
+        ],
+    )
+    return Level(
+        name="Level 9: Cloud Kingdom", key="clouds",
+        tagline="Up above the storm: dreamy islanders in the middle, fast winds (and cats) round the edge.",
+        graph=g, source=g.nodes["You"],
+        dests=[g.nodes["Castle HQ"], g.nodes["Tower HQ"]],
+        num_packets=22, ack_timeout=36, crash_chance=0.013, par_ticks=155,
+        theme=10, bird="swift", cat="tuxedo",
+    )
+
+
+def space() -> Level:
     # The real finale, out in space. A fast "highway" runs down the middle (Ben, Eli/Fay, Ivy,
     # Lou/Max, Pia: wide links) but it's where the cats prowl; the outer lanes are calmer but
     # narrower and slower. Two HQs (Moon and Mars), each reachable from the highway's end.
@@ -521,7 +653,7 @@ def level_eight() -> Level:
         ],
     )
     return Level(
-        name="Level 8: Comet Causeway", key="space",
+        name="Level 10: Comet Causeway", key="space",
         tagline="Out among the stars: the fast highway is cat country. Moon or Mars, either HQ will do.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["Moon HQ"], g.nodes["Mars HQ"]],
@@ -530,5 +662,4 @@ def level_eight() -> Level:
     )
 
 
-LEVELS = [tutorial, level_one, level_two, level_three, level_four, level_five, level_six, level_seven,
-          level_eight]
+LEVELS = [tutorial, park, beach, green, rooftops, port, flood, blizzard, volcano, clouds, space]

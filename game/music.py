@@ -111,6 +111,19 @@ TUNES[8] = {  # comet causeway: the space finale - bright, fast and sparkly, in 
     "bass": "1 8 1 8 5 8 5 8", "drums": "k.hhs.hhk.hks.hh", "arp": True,
 }
 
+TUNES[9] = {  # midnight rooftops: a sneaky, sleepy G-minor nocturne, tiptoeing over the roofs
+    "bpm": 100, "chords": "Gm Eb Cm D Gm Eb F D", "lead": "pulse50",
+    "melody": ["D5 - G5 - Bb5 - A5 G5", "G5 - - - Eb5 - . .", "C5 - Eb5 - G5 - F5 Eb5", "D5 - - - F#5 - A5 -",
+               "Bb5 - A5 - G5 - D5 -", "Eb5 - G5 - Bb5 - G5 -", "F5 - A5 - C6 - A5 F5", "F#5 - - - D5 - . ."],
+    "bass": "1 . 5 . 1 . 5 .", "drums": "k...h.s.k.h.s...", "arp": True,
+}
+TUNES[10] = {  # cloud kingdom: bright and airy, floating along in F major
+    "bpm": 122, "chords": "F C Dm Bb F Am Bb C", "lead": "pulse50",
+    "melody": ["A5 - C6 - F6 - C6 A5", "G5 - - - E5 - G5 -", "F5 - A5 - D6 - C6 A5", "Bb5 - - - D6 - F5 -",
+               "C6 - A5 - F5 - A5 C6", "E6 - - - C6 - A5 -", "D6 - Bb5 - F5 - G5 A5", "G5 - - - . . C5 -"],
+    "bass": "1 - 5 - 1 - 5 -", "drums": "k...h.h.s...h.h.", "arp": True,
+}
+
 # Off the map: the title screen's main theme and the end credits
 TUNES["title"] = {  # catchy and upbeat: the game's theme tune
     "bpm": 128, "chords": "D A Bm G D A G A",
