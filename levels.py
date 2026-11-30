@@ -16,7 +16,8 @@ class Level:
     num_packets: int
     ack_timeout: int       # ticks before an unacked packet shows as overdue (display only)
     crash_chance: float    # per person per tick
-    par_ticks: int | None = 60  # finish within this for 3 stars (x1.5 for 2); None = no par (tutorial)
+    par_ticks: int | None = 60  # finish within this for 3 stars (x1.5 for 2); None = no par (tutorial).
+                                # Set to 1.3x the par bot's median (daily._bot_game, 201 games)
     tagline: str = ""      # one-liner shown on the level card
     cat_stay: tuple[int, int] = (3, 4)  # ticks a cat sits on a line (the first only lets in-flight pigeons by)
     cat_appetite: int = 1               # pigeons a cat snatches per tick
@@ -114,7 +115,7 @@ def park() -> Level:
         name="Level 1: A Walk in the Park", key="park",
         tagline="Get 6 messages to HQ and hear back. Two routes beat one!",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=6, ack_timeout=14, crash_chance=0.01, par_ticks=15,
+        num_packets=6, ack_timeout=14, crash_chance=0.01, par_ticks=14,
         bird="robin",
         cat="tabby",
     )
@@ -158,7 +159,7 @@ def beach() -> Level:
         name="Level 2: Seagull Shore", key="beach",
         tagline="More people, more cats. Split your pigeons across routes.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=14, ack_timeout=22, crash_chance=0.009, par_ticks=45,
+        num_packets=14, ack_timeout=22, crash_chance=0.009, par_ticks=39,
         theme=1, bird="seagull", cat="cream",
     )
 
@@ -211,7 +212,7 @@ def green() -> Level:
         name="Level 3: Thunder Green", key="green",
         tagline="A storm over the town green. Cats are sheltering on the lines: spread out!",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=16, ack_timeout=24, crash_chance=0.011, par_ticks=52,
+        num_packets=16, ack_timeout=24, crash_chance=0.011, par_ticks=43,
         theme=2, bird="kingfisher", cat="grey",
     )
 
@@ -267,7 +268,7 @@ def rooftops() -> Level:
         name="Level 4: Midnight Rooftops", key="rooftops",
         tagline="Past midnight, and everyone's nodding off. Wake the sleepers or hop round them!",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=15, ack_timeout=24, crash_chance=0.026, par_ticks=55,
+        num_packets=15, ack_timeout=24, crash_chance=0.026, par_ticks=49,
         theme=9, bird="owl", cat="calico",
     )
 
@@ -320,7 +321,7 @@ def blizzard() -> Level:  # Blizzard Pass: one HQ behind a bottleneck
         name="Level 7: Blizzard Pass", key="blizzard",
         tagline="Over the pass: one HQ behind a bottleneck, a blizzard, hungry cats and sleepy people.",
         graph=g, source=g.nodes["You"], dests=[g.nodes["HQ"]],
-        num_packets=20, ack_timeout=28, crash_chance=0.013, par_ticks=120,
+        num_packets=20, ack_timeout=28, crash_chance=0.013, par_ticks=81,
         theme=5, bird="puffin", cat="siamese",
     )
 
@@ -374,7 +375,7 @@ def port() -> Level:
         tagline="Two HQs now! Either one will do, so spread your pigeons over both.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["South HQ"]],
-        num_packets=20, ack_timeout=26, crash_chance=0.013, par_ticks=60,
+        num_packets=20, ack_timeout=26, crash_chance=0.013, par_ticks=51,
         theme=3, bird="pelican", cat="white",
     )
 
@@ -435,7 +436,7 @@ def flood() -> Level:
         tagline="Three HQs across the flooded town. Any HQ counts: find the clear way in.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["Mid HQ"], g.nodes["South HQ"]],
-        num_packets=24, ack_timeout=30, crash_chance=0.015, par_ticks=100,
+        num_packets=24, ack_timeout=30, crash_chance=0.015, par_ticks=56,
         theme=4, bird="duck", cat="blue",
     )
 
@@ -508,7 +509,7 @@ def volcano() -> Level:
         tagline="Two HQs behind narrow gateways, and the ground is on fire.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["North HQ"], g.nodes["South HQ"]],
-        num_packets=21, ack_timeout=34, crash_chance=0.013, par_ticks=145,
+        num_packets=21, ack_timeout=34, crash_chance=0.013, par_ticks=90,
         theme=7, bird="crow", cat="black",
     )
 
@@ -584,7 +585,7 @@ def clouds() -> Level:
         tagline="Up above the storm: dreamy islanders in the middle, fast winds (and cats) round the edge.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["Castle HQ"], g.nodes["Tower HQ"]],
-        num_packets=22, ack_timeout=36, crash_chance=0.013, par_ticks=155,
+        num_packets=22, ack_timeout=36, crash_chance=0.013, par_ticks=96,
         theme=10, bird="swift", cat="tuxedo",
     )
 
@@ -657,7 +658,7 @@ def space() -> Level:
         tagline="Out among the stars: the fast highway is cat country. Moon or Mars, either HQ will do.",
         graph=g, source=g.nodes["You"],
         dests=[g.nodes["Moon HQ"], g.nodes["Mars HQ"]],
-        num_packets=20, ack_timeout=36, crash_chance=0.013, par_ticks=170,
+        num_packets=20, ack_timeout=36, crash_chance=0.013, par_ticks=110,
         theme=8, bird="astro", cat="cosmic",
     )
 

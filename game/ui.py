@@ -17,6 +17,7 @@ from game.sprites import CAT_COATS, CartoonSpriteBank
 from game.tutorial import Tutorial
 from game import screens
 from scoring import Records
+import settings
 from node import Node
 from packet import Packet
 
@@ -412,6 +413,8 @@ class NetworkGameUI:
         self._big_font_mid = pygame.font.SysFont(family, 72, bold=True)  # the wipe's caption
         self.sprites = CartoonSpriteBank(person_size=(68, 88), pigeon_size=(48, 40))
         self.sfx = Sfx()
+        saved = settings.load()      # sound on/off and volume, as the player left them last time
+        self.sfx.muted, self.sfx.volume = saved["muted"], saved["volume"]
         self.music = Music(self.sfx)  # a looping 8-bit tune per level backdrop
         self.elapsed = 0.0
         self._sea_cache: tuple | None = None
@@ -2230,6 +2233,7 @@ class NetworkGameUI:
         elif key in ("sound", "set_mute"):
             muted = self.sfx.toggle_mute()
             self.music.set_muted(muted)
+            settings.save(self.sfx.muted, self.sfx.volume)
             self.status_message = "Sound and music off." if muted else "Sound and music on."
         elif key == "settings":
             self.settings_open = not self.settings_open
@@ -2237,6 +2241,7 @@ class NetworkGameUI:
         elif key in ("set_vol_minus", "set_vol_plus"):
             v = self.sfx.change_volume(0.1 if key == "set_vol_plus" else -0.1)
             self.music.refresh_volume()
+            settings.save(self.sfx.muted, self.sfx.volume)
             self.status_message = f"Volume {round(v * 100)}%."
         elif key == "set_restart":
             self.settings_open = False

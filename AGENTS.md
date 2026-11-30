@@ -196,10 +196,10 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   `Level.key` (park, beach, green, rooftops, port, flood, blizzard, volcano, clouds, space), so renaming
   or renumbering a level keeps them (the level functions in `levels.py` are named by key too). Each
   level (not the tutorial) has a par tick count: finish under par for 3 stars, under 1.5x par for 2.
-  Pars were first measured with a decent-player bot (`daily._bot_game`); the shipped pars now run
-  ~1.5x (early levels) to ~2.2x (late) its median. Rooftops (55) and Cloud Kingdom (155) were set from
-  101-game bot medians at the same ratio as their neighbours (bot medians: green 33 < rooftops 35 <
-  port 38; volcano 72 < clouds 74 < space 79). Win screen has stars,
+  Every par is **1.3x the median of a decent-player bot** (`daily._bot_game`, 201 games; about the
+  bot's 75th percentile), the same rule for every level: park 14, beach 39, green 43, rooftops 49,
+  port 51, flood 56, blizzard 81, volcano 90, clouds 96, space 110. (They used to drift up to 2-2.3x
+  on the later levels; re-measure with the bot if a map changes.) Win screen has stars,
   confetti, Replay, Menu and Next.
 - **Daily Flight** (`daily.py`): a generated level, **the same for everyone each day** (seeded by
   the date). Laid out like the hand-made maps: You left, one or two HQs right, 3-5 columns of
@@ -349,6 +349,9 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
   title; discards the current run, so in a scored level it asks for a second click). Clicking
   anywhere else just closes it. **Ctrl+M** returns to the menu from anywhere (levels or credits).
   The **title screen has Settings too** (top-right): Sound, Volume and **Debug mode** (title only).
+  **Sound on/off and the volume are remembered between launches** (`settings.py`: `settings.json`
+  beside `highscore.json`, git-ignored; the app-data folder when packaged; localStorage in the
+  browser). Debug mode is deliberately not saved.
 - **Debug mode** (`ui.debug_mode`, off every launch, toggled in the title's Settings) unlocks the
   **dev keys**: 1-9 and 0 jump to levels 1-10 (like the number row), T to the tutorial, Ctrl+S skips a level. With it off they
   do nothing. A DEBUG badge shows in the top bar (and on the title) while it's on. Player features
@@ -372,6 +375,7 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 | `levels.py` | `LEVELS` (tutorial + 10 levels with par ticks); node positions are in pixels, UI rescales them |
 | `daily.py` | Daily Flight (a level generated from the date) and Random Flight maps, and their par (a bot, run a slice at a time) |
 | `scoring.py` | Best time per level, their total, load/save (`highscore.json`) |
+| `settings.py` | Sound on/off and volume, remembered between launches (`settings.json`) |
 | `game/screens.py` | Title screen and end credits |
 | `game/tutorial.py` | Tutorial lesson script: lessons, goals, highlights, scripted cat + crash |
 | `game/ui.py` | `NetworkGameUI` - all drawing, input and animation |
