@@ -355,8 +355,8 @@ anything that doesn't change between frames (text, rotated art, stars, level lis
 - **Debug mode** (`ui.debug_mode`, off every launch, toggled in the title's Settings) unlocks the
   **dev keys**: 1-9 and 0 jump to levels 1-10 (like the number row), T to the tutorial, Ctrl+S skips a level. With it off they
   do nothing. A DEBUG badge shows in the top bar (and on the title) while it's on. Player features
-  (clicking a level row on the title, "Skip tutorial", the easter eggs) don't need it.
-- **Easter eggs:** Ctrl+S+P = sigeon pex mode (`image.png` everywhere, 1 step = 2 ticks). **Bear mode**
+  (clicking a level row on the title, "Skip tutorial", bear mode's hidden moon) don't need it.
+- **Easter eggs:** Ctrl+S+P (debug mode only) = sigeon pex mode (`image.png` everywhere, 1 step = 2 ticks). **Bear mode**
   (`ui.bear_mode`, lasts the session, not saved): You becomes **Isaac** (a brown bear in the teal cap)
   and the HQs **Phoebe HQ** (caramel bears with pink bows; "Phoebe HQ 1, 2..." when there are several),
   hearts on their tummies and floating up, a "BEARY IN LOVE" banner. Names are display-only, so

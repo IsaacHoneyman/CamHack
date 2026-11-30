@@ -2317,8 +2317,8 @@ class NetworkGameUI:
     # ---- easter egg: Ctrl+S+P = sigeon pex mode
 
     def _pex_combo(self, event: pygame.event.Event) -> bool:
-        """Ctrl held with S and P both down (either order) toggles sigeon pex mode."""
-        if event.key not in (pygame.K_s, pygame.K_p):
+        """Debug mode only: Ctrl held with S and P both down (either order) toggles sigeon pex mode."""
+        if not self.debug_mode or event.key not in (pygame.K_s, pygame.K_p):
             return False
         ctrl = (event.mod & pygame.KMOD_CTRL) or self._keys_held & {pygame.K_LCTRL, pygame.K_RCTRL}
         if not ctrl or not {pygame.K_s, pygame.K_p} <= self._keys_held:
