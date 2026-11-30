@@ -114,6 +114,22 @@ def _draw_bubble_helmet(surf: pygame.Surface, centre: tuple[int, int], r: int) -
     surf.blit(glass, (0, 0))
 
 
+def _draw_heart(surf: pygame.Surface, centre: tuple[float, float], r: float, colour, outline: bool = True) -> None:
+    """A love heart of half-width `r` centred on `centre` (two lobes and a point)."""
+    x, y = centre
+    lobe = r * 0.55
+    pts = [(x - r, y - r * 0.15), (x, y + r * 0.95), (x + r, y - r * 0.15)]
+    if outline:
+        for lx in (x - lobe * 0.85, x + lobe * 0.85):
+            pygame.draw.circle(surf, OUTLINE, (lx, y - r * 0.3), lobe + 2)
+        pygame.draw.polygon(surf, OUTLINE, [(px, py + (3 if py > y else 0)) for px, py in
+                                            [(x - r - 2, y - r * 0.15), (x, y + r * 0.95 + 2), (x + r + 2, y - r * 0.15)]])
+    for lx in (x - lobe * 0.85, x + lobe * 0.85):
+        pygame.draw.circle(surf, colour, (lx, y - r * 0.3), lobe)
+    pygame.draw.polygon(surf, colour, pts)
+    pygame.draw.circle(surf, (255, 220, 230), (x - lobe * 0.9, y - r * 0.45), max(1, r * 0.16))  # shine
+
+
 @dataclass(frozen=True)
 class PersonStyle:
     skin: tuple[int, int, int]
@@ -314,6 +330,74 @@ class CartoonSpriteBank:
         if key not in self._cats:
             self._cats[key] = self._render_cat(size, key[1])
         return self._cats[key]
+
+    def get_bear(self, who: str, state: str = "normal") -> pygame.Surface:
+        """The bear easter egg: You as "isaac" (brown, teal courier cap), HQs as "phoebe"
+        (caramel, pink bow), each with a love heart on the tummy. Same size as a person."""
+        key = (f"bear:{who}", state)
+        if key not in self._people:
+            self._people[key] = self._render_bear(who, state)
+        return self._people[key]
+
+    def _render_bear(self, who: str, state: str) -> pygame.Surface:
+        w, h = 136, 176  # 2x supersampled, like the people
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        cx, head_cy = w // 2, 60
+        if who == "isaac":
+            fur, light = (150, 100, 64), (232, 200, 160)
+        else:
+            fur, light = (226, 168, 106), (252, 226, 192)
+        dark = _shade(fur, 0.7)
+
+        for fx in (cx - 20, cx + 20):  # feet, with paw pads
+            foot = pygame.Rect(fx - 15, 148, 30, 20)
+            pygame.draw.ellipse(surf, fur, foot)
+            pygame.draw.ellipse(surf, OUTLINE, foot, 4)
+            pygame.draw.ellipse(surf, light, (fx - 7, 154, 14, 9))
+        body = pygame.Rect(cx - 34, 84, 68, 72)
+        pygame.draw.ellipse(surf, fur, body)
+        pygame.draw.ellipse(surf, OUTLINE, body, 4)
+        pygame.draw.ellipse(surf, light, (cx - 22, 98, 44, 50))  # tummy
+        _draw_heart(surf, (cx, 124), 13, (238, 72, 110))          # the love heart
+        arm_dy = -14 if state == "working" else 0                # arms up when busy (a hug!)
+        for side in (-1, 1):
+            arm = pygame.Rect(0, 0, 20, 34)
+            arm.center = (cx + side * 34, 110 + arm_dy)
+            pygame.draw.ellipse(surf, fur, arm)
+            pygame.draw.ellipse(surf, OUTLINE, arm, 4)
+
+        for side in (-1, 1):  # ears
+            pygame.draw.circle(surf, fur, (cx + side * 25, head_cy - 24), 13)
+            pygame.draw.circle(surf, OUTLINE, (cx + side * 25, head_cy - 24), 13, 4)
+            pygame.draw.circle(surf, light, (cx + side * 25, head_cy - 24), 6)
+        pygame.draw.circle(surf, fur, (cx, head_cy), 31)
+        pygame.draw.circle(surf, OUTLINE, (cx, head_cy), 31, 4)
+        pygame.draw.ellipse(surf, light, (cx - 15, head_cy + 2, 30, 22))  # muzzle
+        pygame.draw.ellipse(surf, OUTLINE, (cx - 6, head_cy + 4, 12, 8))  # nose
+        pygame.draw.arc(surf, OUTLINE, (cx - 9, head_cy + 8, 9, 10), math.pi + 0.3, 2 * math.pi, 3)  # smile
+        pygame.draw.arc(surf, OUTLINE, (cx, head_cy + 8, 9, 10), math.pi, 2 * math.pi - 0.3, 3)
+        for ex in (cx - 13, cx + 13):
+            if state == "working":  # happy squint
+                pygame.draw.arc(surf, OUTLINE, (ex - 6, head_cy - 12, 12, 10), 0.3, math.pi - 0.3, 4)
+            else:
+                pygame.draw.circle(surf, OUTLINE, (ex, head_cy - 6), 5)
+                pygame.draw.circle(surf, WHITE, (ex + 2, head_cy - 8), 2)
+            pygame.draw.ellipse(surf, (244, 140, 150), (ex - 7 + (-4 if ex < cx else 4), head_cy + 2, 12, 7))  # blush
+        if who == "isaac":  # You's teal courier cap
+            cap = (34, 152, 142)
+            pygame.draw.ellipse(surf, cap, (cx - 26, head_cy - 36, 52, 24))
+            pygame.draw.ellipse(surf, OUTLINE, (cx - 26, head_cy - 36, 52, 24), 4)
+            pygame.draw.ellipse(surf, _shade(cap, 0.8), (cx - 3, head_cy - 24, 34, 11))
+            pygame.draw.ellipse(surf, OUTLINE, (cx - 3, head_cy - 24, 34, 11), 4)
+        else:  # a pink bow on one ear
+            bx, by = cx + 25, head_cy - 34
+            for side in (-1, 1):
+                wing = [(bx, by), (bx + side * 16, by - 9), (bx + side * 16, by + 9)]
+                pygame.draw.polygon(surf, (246, 120, 170), wing)
+                pygame.draw.polygon(surf, OUTLINE, wing, 3)
+            pygame.draw.circle(surf, (250, 160, 196), (bx, by), 5)
+            pygame.draw.circle(surf, OUTLINE, (bx, by), 5, 3)
+        return pygame.transform.smoothscale(surf, self.person_size)
 
     def _render_person(self, style: PersonStyle, state: str) -> pygame.Surface:
         # 2x supersampled canvas for a full standing cartoon character

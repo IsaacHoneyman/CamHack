@@ -13,7 +13,7 @@ from edge import Edge
 from game import fx
 from game.music import Music
 from game.sfx import Sfx
-from game.sprites import CAT_COATS, CartoonSpriteBank
+from game.sprites import CAT_COATS, CartoonSpriteBank, _draw_heart
 from game.tutorial import Tutorial
 from game import screens
 from scoring import Records
@@ -60,6 +60,7 @@ POPUP_SECONDS = 1.3
 EGG_IMAGE = Path(__file__).resolve().parent.parent / "image.png"
 TUTORIAL_CARD_SPACE = 215  # map space kept free at the bottom for the tutorial's lesson card
 PEX_POPUP_SECONDS = 2.6   # how long "SIGEON PEX TIME" stays up
+BEAR_MOON_CLICKS = 3      # clicks on Midnight Rooftops' moon that switch bear mode (the hidden way in)
 HEART_RED = (238, 72, 110)
 INTRO_SECONDS = 3.2            # level title banner
 WIN_BEAT = 0.75                # "ALL HOME!" on the map before the win card springs up
@@ -423,6 +424,10 @@ class NetworkGameUI:
         self.screen = "title"        # "title" (launch), "game", "credits" (after the last level)
         self.settings_open = False   # the top-bar Settings menu is showing (in a level or on the title)
         self.debug_mode = False      # title Settings: unlocks the dev keys (1-9 / 0 / T jumps, Ctrl+S skip)
+        self.bear_mode = False       # easter egg: You and the HQs are bears in love (Isaac, Phoebe HQ...)
+        self.bear_since = -99.0      # when it was last switched on (for its banner)
+        self._moon_at: tuple | None = None   # Midnight Rooftops' moon on screen (x, y, r), for the egg
+        self._moon_clicks: list[float] = []  # recent clicks on it
         self._menu_confirm_at = -99.0  # "Return to menu" clicked once: click again to confirm
         self.records = Records()              # best times on this PC: per level (and their total)
         self.credits_at = 0.0
@@ -448,6 +453,8 @@ class NetworkGameUI:
         self.level = (self._daily_factory or self.levels[self.level_index])()
         random.seed(2026 if self.level.tutorial else None)  # the tutorial plays out the same every time
         self.sim = self.level.new_simulation()
+        self._real_names = {n: n.name for n in (self.level.source, *self.level.dests)}
+        self._apply_bear_names()
         if self.screen == "game":  # same backdrop (e.g. Restart): the tune just carries on
             self.music.play(self.level.theme)
         self.route: list[Node] = [self.level.source]   # out leg being drawn
@@ -2032,7 +2039,7 @@ class NetworkGameUI:
             return
         if event.type == pygame.KEYDOWN:
             self._keys_held.add(event.key)
-            if self._pex_combo(event):
+            if self._pex_combo(event) or self._bear_combo(event):
                 return
 
         top_bar, viewport = self.layout_rects(*size)
@@ -2040,6 +2047,11 @@ class NetworkGameUI:
         if event.type == pygame.MOUSEBUTTONUP and event.button == 1 and self._step_hold \
                 and self._step_hold["key"] == "mouse":
             self._step_hold = None
+
+        if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and self._moon_at
+                and math.hypot(event.pos[0] - self._moon_at[0], event.pos[1] - self._moon_at[1]) <= self._moon_at[2]):
+            self._click_moon()
+            return
 
         if event.type == pygame.MOUSEMOTION:
             self.mouse = event.pos
@@ -2357,6 +2369,87 @@ class NetworkGameUI:
             if img is not None:
                 return img
         return self.sprites.get_pigeon(is_ack, frame, facing_right, self.bird_species, reboot=reboot)
+
+    # ---- easter egg: bear mode. Hidden: click the moon on Midnight Rooftops 3 times.
+    #      Debug mode: Ctrl+P+B. You becomes Isaac, the HQs Phoebe HQ (1, 2...), all bears in love.
+
+    def _bear_combo(self, event: pygame.event.Event) -> bool:
+        """Debug mode only: Ctrl held with P and B both down (either order) toggles bear mode."""
+        if not self.debug_mode or event.key not in (pygame.K_p, pygame.K_b):
+            return False
+        ctrl = (event.mod & pygame.KMOD_CTRL) or self._keys_held & {pygame.K_LCTRL, pygame.K_RCTRL}
+        if not ctrl or not {pygame.K_p, pygame.K_b} <= self._keys_held:
+            return False
+        self.reboot_mode = False  # (B on its own arms Awaken)
+        self.toggle_bear_mode()
+        return True
+
+    def _click_moon(self) -> None:
+        """A click on the moon: a soft tick and a heart, and the third quick one flips bear mode."""
+        self._moon_clicks = [t for t in self._moon_clicks if self.elapsed - t < 1.5] + [self.elapsed]
+        x, y, _ = self._moon_at
+        self.particles.append({"anchor": ("point", (x, y - 30)), "start": self.elapsed, "life": 1.0,
+                               "vx": self._fx_rng.uniform(-30, 30), "vy": -70, "grav": -20,
+                               "colour": HEART_RED, "sparkle": False, "heart": True, "size": 9})
+        if len(self._moon_clicks) >= BEAR_MOON_CLICKS:
+            self._moon_clicks = []
+            self.toggle_bear_mode()
+        else:
+            self.sfx.play("count")
+
+    def toggle_bear_mode(self) -> None:
+        self.bear_mode = not self.bear_mode
+        self._apply_bear_names()
+        if self.bear_mode:
+            self.bear_since = self.elapsed
+            self.sfx.play("win")
+            self.status_message = f"Bear hugs! {self.level.source.name} is sending love to {self._hq_names()}."
+        else:
+            self.status_message = "Bears off. Back to work."
+
+    def _apply_bear_names(self) -> None:
+        """Bear mode renames You to Isaac and the HQs to Phoebe HQ (numbered when there are
+        several); off, everyone gets their real names back. Names are only ever shown, never
+        looked up, so the game itself doesn't notice."""
+        names = getattr(self, "_real_names", {})
+        for node, real in names.items():
+            node.name = real
+        if self.bear_mode and names:
+            self.level.source.name = "Isaac"
+            many = len(self.level.dests) > 1
+            for i, hq in enumerate(self.level.dests, 1):
+                hq.name = f"Phoebe HQ {i}" if many else "Phoebe HQ"
+
+    def _draw_bear_hearts(self, surface: pygame.Surface, pos: tuple[int, int], seed: int) -> None:
+        """Little hearts floating up from a bear (solid shapes: cheap in the browser too)."""
+        for k in range(3):
+            t = (self.elapsed * 0.45 + k / 3 + seed * 0.13) % 1.0
+            x = pos[0] + 22 * math.sin(t * 5 + k * 2 + seed) + (k - 1) * 8
+            y = pos[1] - 80 - t * 46
+            r = 7 * (1 - t) + 2
+            _draw_heart(surface, (x, y), r, HEART_RED if k != 1 else (250, 140, 180), outline=r > 4)
+
+    def _draw_bear_popup(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
+        """A "BEARY IN LOVE" banner, with hearts, when bear mode switches on."""
+        age = self.elapsed - self.bear_since
+        if not self.bear_mode or age > PEX_POPUP_SECONDS:
+            return
+        pop = ease_out_back(min(1.0, age / 0.4))
+        text = "BEARY IN LOVE"
+        title = self._big_font.render(text, True, (250, 140, 180))
+        outline = self._big_font.render(text, True, OUTLINE)
+        card = pygame.Surface((title.get_width() + 120, title.get_height() + 16), pygame.SRCALPHA)
+        for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4), (6, 7)):
+            card.blit(outline, (68 + dx, 8 + dy))
+        card.blit(title, (68, 8))
+        for hx in (30, card.get_width() - 30):
+            _draw_heart(card, (hx, card.get_height() / 2), 24, HEART_RED)
+        scale = min(1.0, (vp.w - 60) / card.get_width()) * max(0.05, pop * (1 + 0.05 * math.sin(self.elapsed * 9)))
+        card = pygame.transform.rotozoom(card, math.sin(self.elapsed * 2.4) * 3, scale)
+        fade = PEX_POPUP_SECONDS - age
+        if fade < 0.5:
+            card.set_alpha(int(255 * fade / 0.5))
+        surface.blit(card, card.get_rect(center=vp.center))
 
     def _draw_pex_popup(self, surface: pygame.Surface, vp: pygame.Rect) -> None:
         """Big "SIGEON PEX TIME" banner when the mode switches on."""
@@ -2836,6 +2929,7 @@ class NetworkGameUI:
         self._draw_particles(surface, vp)
         self._draw_popups(surface, vp)
         self._draw_pex_popup(surface, viewport)
+        self._draw_bear_popup(surface, viewport)
         self._draw_cursor_tip(surface, vp)
 
         surface.set_clip(old_clip)
@@ -2853,6 +2947,7 @@ class NetworkGameUI:
         return self.level.bird
 
     def _draw_level_backdrop(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
+        self._moon_at = None  # (Midnight Rooftops' backdrop sets it again: the bear egg's moon)
         if self.pex_mode:
             art = self._pex_image(rect.size, "cover")
             if art is not None:
@@ -3584,6 +3679,7 @@ class NetworkGameUI:
         pen = _FxPen(rect.size)
         if extra["moon"] is not None:  # the moon's halo breathing
             mx, my = extra["moon"]
+            self._moon_at = (ox + mx, oy + my, 44)  # (click it three times...)
             pen.circle((210, 220, 255, int(26 + 14 * math.sin(t * 0.8))), (mx, my), 58, 8)
         for k, (x, y) in enumerate(extra["smoke"]):
             for j in range(4):
@@ -4824,7 +4920,9 @@ class NetworkGameUI:
         hop = self.elapsed - self._idle_hops.get(node, -9.0)
         if 0 <= hop < 0.34 and not busy and not asleep:  # an idle hop: up and back down
             bob -= int(math.sin(hop / 0.34 * math.pi) * 5)
-        person_sprite = self.sprites.get_person(node.name, role=role, state=sprite_state)
+        bear = self.bear_mode and role in ("source", "destination")
+        person_sprite = (self.sprites.get_bear("isaac" if role == "source" else "phoebe", sprite_state) if bear
+                         else self.sprites.get_person(node.name, role=role, state=sprite_state))
         sx, sy = self._bump_scale(node)
         if sx != 1.0 or sy != 1.0:  # squash and stretch
             w0, h0 = person_sprite.get_size()
@@ -4832,6 +4930,8 @@ class NetworkGameUI:
         surface.blit(person_sprite, person_sprite.get_rect(midbottom=(pos[0], pos[1] + 4 + bob - int(drop))))
         if pad_k < 1.0:
             return  # tags and labels appear once they've landed
+        if bear:
+            self._draw_bear_hearts(surface, pos, sum(map(ord, node.name)))
 
         if node is self.level.source or self._is_hq(node):
             tag = "SRC" if node is self.level.source else "HQ"
@@ -5190,7 +5290,9 @@ class NetworkGameUI:
             x = ox + p["vx"] * age
             y = oy + 30 + p["vy"] * age + 0.5 * p["grav"] * age * age
             fade = 1.0 - age / p["life"]
-            if p["sparkle"]:
+            if p.get("heart"):  # the bear egg's moon hearts
+                _draw_heart(surface, (x, y), max(2.0, p["size"] * (0.4 + 0.6 * fade)), p["colour"])
+            elif p["sparkle"]:
                 r = max(1, int(p["size"] * fade))
                 pygame.draw.line(surface, p["colour"], (x - r * 2, y), (x + r * 2, y), 2)
                 pygame.draw.line(surface, p["colour"], (x, y - r * 2), (x, y + r * 2), 2)
