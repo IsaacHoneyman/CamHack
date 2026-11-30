@@ -2111,6 +2111,8 @@ class NetworkGameUI:
             self._step_hold = None
 
         if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and self._moon_at
+                and not self.settings_open and viewport.collidepoint(event.pos)
+                and not any(b.rect.collidepoint(event.pos) for b in btns.values())
                 and math.hypot(event.pos[0] - self._moon_at[0], event.pos[1] - self._moon_at[1]) <= self._moon_at[2]):
             self._click_moon()
             return
