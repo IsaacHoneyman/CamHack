@@ -458,8 +458,7 @@ def _draw_preview(ui, surface: pygame.Surface, card_rect: pygame.Rect, hovered: 
 def draw_title(ui, surface: pygame.Surface) -> None:
     m = _ui_mod()
     w, h = surface.get_size()
-    ui.draw_theme(surface, surface.get_rect(), "title", scenery_only=True)  # the title's own scene
-    _shade(surface, 40)
+    ui.draw_theme(surface, surface.get_rect(), "title", scenery_only=True, shade=40)  # the title's own scene
     _flying_birds(ui, surface)
     title_y, tag_y, card, btn_y = _title_layout(ui, w, h)
     ta = ui.elapsed - getattr(ui, "title_since", -99.0)  # how far into the title's entrance
@@ -478,11 +477,12 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     else:
         title = _title_art(ui, math.sin(ui.elapsed * 0.9) * 1.5 * settle, w)
         surface.blit(title, title.get_rect(center=(w // 2, int(title_y + bob))))
-    tag = _outlined(ui.font_title, "A tsunami wrecked the internet. Keep the messages flying by pigeon.",
-                    m.TEXT_PRIMARY, m.OUTLINE, 2)
+    if getattr(ui, "_title_tag", None) is None:  # (made once: outlined text is slow to render)
+        ui._title_tag = _outlined(ui.font_title, "A tsunami wrecked the internet. Keep the messages flying by pigeon.",
+                                  m.TEXT_PRIMARY, m.OUTLINE, 2)
+    tag = ui._title_tag
     if ta > 0.75:
-        if ta < 1.1:
-            tag.set_alpha(int(255 * (ta - 0.75) / 0.35))
+        tag.set_alpha(int(255 * (ta - 0.75) / 0.35) if ta < 1.1 else 255)  # (a shared surface: reset it)
         surface.blit(tag, tag.get_rect(center=(w // 2, tag_y)))
 
     # Best times: the fewest ticks each level has been finished in on this PC
@@ -493,20 +493,22 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     # The big one: your best times on every level added up (from any sessions)
     n_levels = len(_scored_levels(ui))
     total = ui.best_total
-    head = ui.font_heading.render("BEST TOTAL  (your best time on every level, added up)", True, m.ACCENT_AMBER)
+    head = ui.text(ui.font_heading, "BEST TOTAL  (your best time on every level, added up)", m.ACCENT_AMBER)
     surface.blit(head, head.get_rect(center=(card.centerx, card.y + 20)))
     if total is not None:
         pulse = 1 + 0.03 * math.sin(ui.elapsed * 3)
-        num = _outlined(ui.font_huge, f"{total} ticks", (255, 255, 255), m.OUTLINE, 3)
+        if getattr(ui, "_title_total", (None,))[0] != total:
+            ui._title_total = (total, _outlined(ui.font_huge, f"{total} ticks", (255, 255, 255), m.OUTLINE, 3))
+        num = ui._title_total[1]
         num = pygame.transform.rotozoom(num, 0, pulse)
         surface.blit(num, num.get_rect(center=(card.centerx, card.y + 58)))
     else:
         done = sum(key in ui.records.levels for key, _, _ in _scored_levels(ui))
-        none = ui.font_title.render(f"Finish all {n_levels} levels for a total  ({done}/{n_levels} done)",
-                                    True, m.TEXT_MUTED)
+        none = ui.text(ui.font_title, f"Finish all {n_levels} levels for a total  ({done}/{n_levels} done)",
+                       m.TEXT_MUTED)
         surface.blit(none, none.get_rect(center=(card.centerx, card.y + 56)))
     pygame.draw.line(surface, m.PANEL_BORDER, (card.x + 20, card.y + RUN_BOX - 4), (card.right - 20, card.y + RUN_BOX - 4), 2)
-    label = ui.font_heading.render("EACH LEVEL  (fewest ticks)  ·  click one to play it", True, m.ACCENT_AMBER)
+    label = ui.text(ui.font_heading, "EACH LEVEL  (fewest ticks)  ·  click one to play it", m.ACCENT_AMBER)
     surface.blit(label, label.get_rect(center=(card.centerx, card.y + RUN_BOX + 18)))
     y = card.y + RUN_BOX + 42
     mouse = pygame.mouse.get_pos()
@@ -529,15 +531,15 @@ def draw_title(ui, surface: pygame.Surface) -> None:
         surface.blit(icon, icon.get_rect(center=(x0 + 26, y + 12 + (math.sin(ui.elapsed * 8) * 2 if hovered == k else 0))))
         rec = ui.records.levels.get(key)
         number, _, title_text = name.partition(": ")
-        surface.blit(ui.font_body.render(number.replace("Level ", "Level  "), True,
-                                         m.ACCENT_GREEN if hovered == k else m.TEXT_DIM), (x0 + 46, y + 4))
-        surface.blit(ui.font_title.render(title_text or name, True, m.TEXT_PRIMARY), (x0 + 116, y))
+        surface.blit(ui.text(ui.font_body, number.replace("Level ", "Level  "),
+                             m.ACCENT_GREEN if hovered == k else m.TEXT_DIM), (x0 + 46, y + 4))
+        surface.blit(ui.text(ui.font_title, title_text or name, m.TEXT_PRIMARY), (x0 + 116, y))
         # Stars: earned ones lit, the rest empty (a level not finished yet shows 0 of 3)
         stars = 0 if rec is None else 3 if rec["ticks"] <= par else 2 if rec["ticks"] <= par * 1.5 else 1
         for j in range(3):
             m.draw_fancy_star(surface, (card.right + slide - 70 + j * 22, y + 12), 10, j < stars)
         if rec is None and k == next_up:  # the first level not finished yet: where to go next
-            t = ui.font_badge.render("PLAY NEXT  \u25b6", True, m.OUTLINE)
+            t = ui.text(ui.font_badge, "PLAY NEXT  \u25b6", m.OUTLINE)
             pill = t.get_rect(midright=(card.right + slide - 98, y + 12)).inflate(12, 6)
             pill.inflate_ip(int(4 * (0.5 + 0.5 * math.sin(ui.elapsed * 5))), 0)
             pygame.draw.rect(surface, m.ACCENT_GREEN, pill, border_radius=8)
@@ -545,9 +547,9 @@ def draw_title(ui, surface: pygame.Surface) -> None:
             surface.blit(t, t.get_rect(center=pill.center))
             t = None
         elif rec is None:
-            t = ui.font_body.render("not finished yet", True, m.TEXT_DIM)
+            t = ui.text(ui.font_body, "not finished yet", m.TEXT_DIM)
         else:
-            t = ui.font_title.render(f"{rec['ticks']} ticks", True, (255, 255, 255))
+            t = ui.text(ui.font_title, f"{rec['ticks']} ticks", (255, 255, 255))
         if t is not None:
             surface.blit(t, t.get_rect(midright=(card.right + slide - 96, y + 12)))
         y += 30
@@ -572,9 +574,8 @@ def draw_title(ui, surface: pygame.Surface) -> None:
     if ta < 1.2:
         return  # the hint and Settings arrive with the buttons
     quit_hint = "" if sys.platform == "emscripten" else "   ·   Esc quit"  # a browser tab can't quit
-    hint = ui.font_body.render("Click a level above to play it   ·   T tutorial   ·   D daily flight   ·   "
-                               "R random map   ·   C credits" + quit_hint,
-                               True, m.TEXT_MUTED)
+    hint = ui.text(ui.font_body, "Click a level above to play it   ·   T tutorial   ·   D daily flight   ·   "
+                   "R random map   ·   C credits" + quit_hint, m.TEXT_MUTED)
     surface.blit(hint, hint.get_rect(center=(w // 2, btn_y + 88)))
 
     # Settings, top-right (with Debug mode); drawn last so its menu sits on top

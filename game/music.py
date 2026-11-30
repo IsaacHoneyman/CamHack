@@ -10,12 +10,16 @@ the same length so they loop in step:
 Tunes are written as a chord per bar plus a melody in 8th notes ("E5", "-" = hold,
 "." = rest). Bass, arp and drums are generated from the chords and short pattern
 strings. Notes are built by tiling pre-made waveform cycles (fast C-level array ops),
-so a tune takes a fraction of a second to build, the first time its level starts.
+so a tune takes a fraction of a second to build, the first time its level starts. That's
+done a slice at a time across frames (`update`, ~5 ms a frame), like the ambience, so a new
+backdrop never freezes the game (in the browser, a freeze also starves the audio and it
+crackles); the tune fades in once it's ready.
 """
 from __future__ import annotations
 
 import math
 import random
+import time
 from array import array
 
 import pygame
@@ -138,6 +142,7 @@ TUNES["credits"] = {  # warm and round: a thank-you
     "bass": "1 - 5 - 8 - 5 -", "drums": "k...h...s...h...", "arp": True,
 }
 
+BUILD_SLICE = 0.005  # seconds of tune-building allowed per frame
 LEVELS_DB = {"lead": 0.15, "arp": 0.035, "bass": 0.22, "drums": 0.33}  # channel mix
 MUSIC_VOLUME = 0.30  # well under the sound effects
 
@@ -152,6 +157,7 @@ class Music:
         self.ducked = False
         self._cache: dict[int, list[pygame.mixer.Sound]] = {}
         self._tables: dict[tuple, array] = {}
+        self._job: tuple | None = None  # (theme, generator): a tune being built a slice at a time
         self.ambience: Ambience | None = None  # the backdrop's soundscape, on the 5th reserved channel
         if not self.enabled:
             return
@@ -186,8 +192,12 @@ class Music:
         tune = TUNES.get(self.theme)
         if tune is None:
             return
-        if self.theme not in self._cache:
-            self._cache[self.theme] = self._build(tune)
+        if self.theme not in self._cache:  # build it over the next frames (see update), then start
+            if not self._job or self._job[0] != self.theme:
+                self._job = (self.theme, self._build_steps(tune))
+            for ch in self.channels:
+                ch.fadeout(400)
+            return
         for ch, snd in zip(self.channels, self._cache[self.theme]):
             ch.stop()
         for ch, snd in zip(self.channels, self._cache[self.theme]):  # start together: they loop in step
@@ -207,9 +217,20 @@ class Music:
                 self.ambience.refresh_volume()
 
     def update(self) -> None:
-        """Once a frame: lets the soundscape build itself a slice at a time."""
+        """Once a frame: lets the tune and the soundscape build themselves a slice at a time."""
         if self.ambience is not None:
             self.ambience.update()
+        if self._job:
+            theme, gen = self._job
+            deadline = time.perf_counter() + BUILD_SLICE
+            try:
+                while time.perf_counter() < deadline:
+                    next(gen)
+            except StopIteration as done:
+                self._cache[theme] = done.value
+                self._job = None
+                if theme == self.theme and not self.sfx.muted:
+                    self._start()
 
     def set_muted(self, muted: bool) -> None:
         """Follow the Sound button (the mixer is stopped when muting)."""
@@ -290,6 +311,17 @@ class Music:
         return out
 
     def _build(self, tune: dict) -> list[pygame.mixer.Sound]:
+        """The whole tune at once (see `_build_steps`)."""
+        gen = self._build_steps(tune)
+        while True:
+            try:
+                next(gen)
+            except StopIteration as done:
+                return done.value
+
+    def _build_steps(self, tune: dict):
+        """Build a tune's four loops, yielding every few notes so it can be spread across
+        frames; returns [lead, arp, bass, drums] Sounds."""
         rng = random.Random(7)
         sixteenth = round(self.rate * 60 / tune["bpm"] / 4)
         eighth = sixteenth * 2
@@ -311,6 +343,7 @@ class Music:
                                        LEVELS_DB["lead"] * (3.2 if tune.get("lead") == "pulse50" else 4),
                                        [(0.2, 1.0), (0.3, 0.8), (0.3, 0.65), (0.2, 0.5)]))
             i += steps
+            yield
 
         # Bass: chord roots on a triangle, following the bar's pattern ("1" root, "5" fifth, "8" octave)
         bass = array("h")
@@ -330,6 +363,7 @@ class Music:
                     bass.extend(self._note("triangle", m, eighth * steps, LEVELS_DB["bass"] * 3.5,
                                            [(0.6, 1.0), (0.4, 0.8)], gate=0.92))
                 j += steps
+            yield
 
         # Arp: 16th notes rippling up the chord, an octave above middle C
         arp = array("h")
@@ -343,10 +377,15 @@ class Music:
                                           [(0.5, 1.0), (0.5, 0.6)], gate=0.7))
                 else:
                     arp.extend(array("h", bytes(2 * sixteenth)))
+                if k % 4 == 3:
+                    yield
 
         # Drums: one 16-step pattern per bar, a little fill on the last bar
         drums = array("h")
-        hits = {k: self._drum(k, sixteenth, rng, LEVELS_DB["drums"] * 3) for k in "ksh"}
+        hits = {}
+        for k in "ksh":
+            hits[k] = self._drum(k, sixteenth, rng, LEVELS_DB["drums"] * 3)
+            yield
         silence = array("h", bytes(2 * sixteenth))
         for b in range(bars):
             pat = tune["drums"] if b < bars - 1 else tune["drums"][:12] + "ssss"
@@ -358,7 +397,9 @@ class Music:
         for name in ("lead", "arp", "bass", "drums"):
             mono = mix[name][:total]
             mono.extend(array("h", bytes(2 * (total - len(mono)))))
+            yield
             sounds.append(self._sound(mono))
+            yield
         return sounds
 
     def _sound(self, mono: array) -> pygame.mixer.Sound:

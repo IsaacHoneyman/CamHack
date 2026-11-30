@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import random
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -59,6 +60,7 @@ POPUP_SECONDS = 1.3
 
 EGG_IMAGE = Path(__file__).resolve().parent.parent / "image.png"
 TUTORIAL_CARD_SPACE = 215  # map space kept free at the bottom for the tutorial's lesson card
+WEB = sys.platform == "emscripten"  # the browser build (pygbag): see _FxPen's solid mode
 PEX_POPUP_SECONDS = 2.6   # how long "SIGEON PEX TIME" stays up
 BEAR_MOON_CLICKS = 3      # clicks on Midnight Rooftops' moon that switch bear mode (the hidden way in)
 HEART_RED = (238, 72, 110)
@@ -267,6 +269,9 @@ class _FxPen:
     Use it like pygame.draw without the surface: pen.circle(colour, centre, r)."""
 
     def __init__(self, size: tuple[int, int]) -> None:
+        self.calls: list | None = [] if WEB else None  # browser: solid mode (see _flush_solid)
+        if WEB:
+            return
         if size not in _FX_LAYERS:
             if len(_FX_LAYERS) > 4:
                 _FX_LAYERS.clear()
@@ -276,6 +281,10 @@ class _FxPen:
 
     def __getattr__(self, name: str):
         fn = getattr(pygame.draw, name)
+        if self.calls is not None:  # browser: just remember it; flush draws it solid
+            def record(*args, **kwargs):
+                self.calls.append((name, args, kwargs))
+            return record
 
         def draw(*args, **kwargs):
             r = fn(self.layer, *args, **kwargs)
@@ -284,6 +293,9 @@ class _FxPen:
         return draw
 
     def flush(self, surface: pygame.Surface, topleft: tuple[int, int]) -> None:
+        if self.calls is not None:
+            self._flush_solid(surface, topleft)
+            return
         if not self.dirty:
             return
         bounds = self.layer.get_rect()
@@ -305,6 +317,55 @@ class _FxPen:
             surface.blit(self.layer, (x0 + a.x, y0 + a.y), a)
             self.layer.fill((0, 0, 0, 0), a)
         self.dirty = []
+
+    def _flush_solid(self, surface: pygame.Surface, topleft: tuple[int, int]) -> None:
+        """The browser's way (per-pixel blending is ~25x slower there): each shape is drawn
+        solid, in its colour already mixed with whatever is on screen behind it (one pixel read
+        where it sits). Small effects (rain, snow, embers, twinkles, smoke, cloud puffs) look the
+        same. A faint shape bigger than a speck (a glow, a halo, the lighthouse beam) can't be faked
+        filled, so it's drawn as just its outline, faintly: a glowing ring, a beam's edges."""
+        ox, oy = topleft
+        sw, sh = surface.get_size()
+        for name, args, kwargs in self.calls:
+            colour = args[0]
+            alpha = colour[3] if len(colour) > 3 else 255
+            if alpha <= 3:
+                continue
+            if name == "circle":
+                (cx, cy), r = args[1], args[2]
+                width = args[3] if len(args) > 3 else kwargs.get("width", 0)
+                if alpha < 100 and 2 * r > 10:
+                    width = width or 2  # faint and not tiny: just its ring
+                sample = (cx + r - max(1, width) / 2, cy) if width else (cx, cy)
+                shape = lambda col: pygame.draw.circle(surface, col, (cx + ox, cy + oy), r, width)
+            elif name == "ellipse":
+                rect = pygame.Rect(args[1])
+                width = args[2] if len(args) > 2 else kwargs.get("width", 0)
+                if alpha < 100 and max(rect.w, rect.h) > 10:
+                    width = width or 2
+                sample = (rect.centerx, rect.y + 1) if width else rect.center
+                shape = lambda col: pygame.draw.ellipse(surface, col, rect.move(ox, oy), width)
+            elif name == "line":
+                (ax, ay), (bx, by) = args[1], args[2]
+                width = args[3] if len(args) > 3 else kwargs.get("width", 1)
+                sample = ((ax + bx) / 2, (ay + by) / 2)
+                shape = lambda col: pygame.draw.line(surface, col, (ax + ox, ay + oy), (bx + ox, by + oy), width)
+            elif name == "polygon":
+                pts = args[1]
+                xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                width = 2 if alpha < 100 and max(max(xs) - min(xs), max(ys) - min(ys)) > 10 else 0
+                sample = (sum(xs) / len(xs), sum(ys) / len(ys))
+                shape = lambda col: pygame.draw.polygon(surface, col, [(x + ox, y + oy) for x, y in pts], width)
+            else:
+                continue
+            sx, sy = int(sample[0] + ox), int(sample[1] + oy)
+            if not (0 <= sx < sw and 0 <= sy < sh):
+                continue
+            under = surface.get_at((sx, sy))
+            k = alpha / 255
+            shape((int(under[0] + (colour[0] - under[0]) * k), int(under[1] + (colour[1] - under[1]) * k),
+                   int(under[2] + (colour[2] - under[2]) * k)))
+        self.calls = []
 
 
 _OVERLAYS: dict = {}
@@ -413,6 +474,7 @@ class NetworkGameUI:
         self.font_badge = pygame.font.SysFont(family, 11, bold=True)
         self._big_font_mid = pygame.font.SysFont(family, 72, bold=True)  # the wipe's caption
         self.sprites = CartoonSpriteBank(person_size=(68, 88), pigeon_size=(48, 40))
+        self._text_cache: dict[tuple, pygame.Surface] = {}  # rendered text and label pills (see text())
         self.sfx = Sfx()
         saved = settings.load()      # sound on/off and volume, as the player left them last time
         self.sfx.muted, self.sfx.volume = saved["muted"], saved["volume"]
@@ -2955,10 +3017,12 @@ class NetworkGameUI:
                 return
         self.draw_theme(surface, rect, self.level.theme)
 
-    def draw_theme(self, surface: pygame.Surface, rect: pygame.Rect, theme, scenery_only: bool = False) -> None:
+    def draw_theme(self, surface: pygame.Surface, rect: pygame.Rect, theme, scenery_only: bool = False,
+                   shade: int = 0) -> None:
         """Draw backdrop `theme` (a Level.theme, or "title") into `rect`. With `scenery_only`
         it's laid out with no network to keep clear of (the title screen and the credits);
-        otherwise around the current level's people and links. Cached per theme and size."""
+        otherwise around the current level's people and links. Cached per theme and size.
+        `shade` bakes a dimming wash into the cached scenery (under the animated bits)."""
         render, animate = {
             0: (self._render_park, self._animate_park),
             1: (self._render_beach, self._animate_beach),
@@ -2973,7 +3037,7 @@ class NetworkGameUI:
             10: (self._render_sky, self._animate_sky),           # sky islands (Level 9)
             "title": (self._render_title_scene, self._animate_title_scene),
         }[theme]
-        key = (theme, rect.size, None if scenery_only else id(self.level))
+        key = (theme, rect.size, None if scenery_only else id(self.level), shade)
         if key not in self._scenes:
             if len(self._scenes) >= 12:
                 self._scenes.clear()
@@ -2982,7 +3046,10 @@ class NetworkGameUI:
                 base, extra = render(rect)
             finally:
                 self._scenery_only = False
-            self._scenes[key] = (self._vignette(base, theme), extra)
+            base = self._vignette(base, theme)
+            if shade:  # a dimming wash baked in (cheaper than washing the screen every frame)
+                base.blit(flat_overlay(base.get_size(), (10, 16, 30), shade), (0, 0))
+            self._scenes[key] = (base, extra)
         base, extra = self._scenes[key]
         surface.blit(base, rect.topleft)
         animate(surface, rect, extra)
@@ -4766,6 +4833,38 @@ class NetworkGameUI:
             draw_dashed_line(surface, BACK_COLOUR, (ax + nx, ay + ny), (bx + nx, by + ny), 4,
                              dash=12, gap=6, offset=self.elapsed * 40)
 
+    def text(self, font: pygame.font.Font, text: str, colour) -> pygame.Surface:
+        """font.render(text, True, colour), cached: rendering text every frame adds up (in the
+        browser build especially). Shared, so never draw onto what it returns."""
+        key = (id(font), text, tuple(colour))
+        surf = self._text_cache.get(key)
+        if surf is None:
+            if len(self._text_cache) > 600:
+                self._text_cache.clear()
+            surf = self._text_cache[key] = font.render(text, True, colour)
+        return surf
+
+    def _pill(self, font, text: str, colour, fill, border, radius: int = 8, pad=(16, 8),
+              border_w: int = 2, shadow: bool = True) -> pygame.Surface:
+        """A text label in a rounded pill with a drop shadow, made once and cached. Its corners
+        are a colour key, not per-pixel alpha, so blitting it is cheap."""
+        key = ("pill", id(font), text, tuple(colour), tuple(fill), tuple(border), radius, pad, border_w, shadow)
+        surf = self._text_cache.get(key)
+        if surf is None:
+            t = font.render(text, True, colour)
+            w, h = t.get_width() + pad[0], t.get_height() + pad[1]
+            surf = pygame.Surface((w, h + (2 if shadow else 0)))
+            surf.fill((255, 0, 255))
+            surf.set_colorkey((255, 0, 255))
+            body = pygame.Rect(0, 0, w, h)
+            if shadow:
+                pygame.draw.rect(surf, OUTLINE, body.move(0, 2), border_radius=radius)
+            pygame.draw.rect(surf, fill, body, border_radius=radius)
+            pygame.draw.rect(surf, border, body, width=border_w, border_radius=radius)
+            surf.blit(t, t.get_rect(center=body.center))
+            self._text_cache[key] = surf
+        return surf
+
     def _draw_edge_label(self, surface, viewport, edge: Edge, in_route: bool) -> None:
         if self._edge_grow(edge)[0] < 1:
             return  # still drawing itself in
@@ -4781,13 +4880,9 @@ class NetworkGameUI:
         else:
             color = EDGE_IDLE
         text_color = TEXT_PRIMARY if (in_route or load_ratio > 0) else TEXT_MUTED
-        text = self.font_heading.render(f"{len(edge.current_packets)}/{edge.capacity}", True, text_color)
-        pill = text.get_rect(center=(int((ux + vx) / 2), int((uy + vy) / 2)))
-        pill_bg = pill.inflate(16, 8)
-        pygame.draw.rect(surface, OUTLINE, pill_bg.move(0, 2), border_radius=8)
-        pygame.draw.rect(surface, (24, 38, 60), pill_bg, border_radius=8)
-        pygame.draw.rect(surface, color, pill_bg, width=2, border_radius=8)
-        surface.blit(text, pill)
+        pill = self._pill(self.font_heading, f"{len(edge.current_packets)}/{edge.capacity}", text_color,
+                          (24, 38, 60), color)
+        surface.blit(pill, pill.get_rect(center=(int((ux + vx) / 2), int((uy + vy) / 2) + 1)))  # (+1: its shadow)
 
     def _draw_airwave_pulses(self, surface, start, end, color, fast: bool) -> None:
         dx, dy = end[0] - start[0], end[1] - start[1]
@@ -4935,7 +5030,7 @@ class NetworkGameUI:
 
         if node is self.level.source or self._is_hq(node):
             tag = "SRC" if node is self.level.source else "HQ"
-            tag_surf = self.font_badge.render(tag, True, OUTLINE)
+            tag_surf = self.text(self.font_badge, tag, OUTLINE)
             tag_rect = tag_surf.get_rect(center=(pos[0] - 34, pos[1] - 6))
             pill = tag_rect.inflate(8, 4)
             pygame.draw.rect(surface, ring_color, pill, border_radius=6)
@@ -4943,7 +5038,7 @@ class NetworkGameUI:
             surface.blit(tag_surf, tag_rect)
 
         if shown_count:
-            q_txt = self.font_badge.render(str(shown_count), True, OUTLINE)
+            q_txt = self.text(self.font_badge, str(shown_count), OUTLINE)
             q_pos = (pos[0] + 30, pos[1] - 12)
             pygame.draw.circle(surface, ACCENT_AMBER, q_pos, 10)
             pygame.draw.circle(surface, OUTLINE, q_pos, 10, width=2)
@@ -4979,7 +5074,7 @@ class NetworkGameUI:
                 for ox, oy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
                     surface.blit(zo, (zx + ox, zy + oy))
                 surface.blit(z, (zx, zy))
-            sl = self.font_heading.render("ASLEEP", True, OUTLINE)
+            sl = self.text(self.font_heading, "ASLEEP", OUTLINE)
             sl_rect = sl.get_rect(center=(pos[0], tag_y))
             pygame.draw.rect(surface, ASLEEP_COL, sl_rect.inflate(14, 6), border_radius=8)
             pygame.draw.rect(surface, OUTLINE, sl_rect.inflate(14, 6), width=2, border_radius=8)
@@ -4993,13 +5088,9 @@ class NetworkGameUI:
             pygame.draw.rect(surface, OUTLINE, rb_pill, width=2, border_radius=6)
             surface.blit(rb_surf, rb_rect)
 
-        name_surf = self.font_body.render(node.name, True, TEXT_PRIMARY)
-        name_rect = name_surf.get_rect(center=(pos[0], pos[1] + 27))
-        pill = name_rect.inflate(12, 4)
-        pygame.draw.rect(surface, OUTLINE, pill.move(0, 2), border_radius=7)
-        pygame.draw.rect(surface, PANEL_BG, pill, border_radius=7)
-        pygame.draw.rect(surface, ring_color if in_route else OUTLINE, pill, width=2, border_radius=7)
-        surface.blit(name_surf, name_rect)
+        name_pill = self._pill(self.font_body, node.name, TEXT_PRIMARY, PANEL_BG,
+                               ring_color if in_route else OUTLINE, radius=7, pad=(12, 4))
+        surface.blit(name_pill, name_pill.get_rect(center=(pos[0], pos[1] + 28)))
 
     def _apparent_load(self, node: Node) -> tuple[int, float]:
         """(pigeons the person holds, batch progress 0..1). Asleep people keep what

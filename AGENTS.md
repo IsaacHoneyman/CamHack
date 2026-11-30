@@ -55,6 +55,15 @@ latest release's files. Store-page art is in `media/` (cover 630x500, 1920x1080 
 `SRCALPHA` layer per frame. Draw see-through effects with `_FxPen` (blends back only the
 32px cells drawn on), even washes with `flat_overlay` (one surface-wide alpha), and cache
 anything that doesn't change between frames (text, rotated art, stars, level lists).
+In the browser `_FxPen` doesn't blend at all (`ui.WEB`, `_FxPen._flush_solid`): each shape is
+drawn solid in its colour pre-mixed with the pixel behind it, and faint shapes bigger than a
+speck become just their outline (glows -> rings, the lighthouse beam -> its edges); desktop is
+unchanged. Text goes through `ui.text()` / `ui._pill()` (cached renders; colour-keyed pills).
+Audio: `main.py` asks for a 4096-sample mixer buffer in the browser (pygame's default 512 =
+11 ms ran dry every slow frame: crackly music), and tunes build a slice per frame
+(`Music._build_steps`, like the ambience) so a new backdrop never freezes the game.
+Measured in headless Chrome (pessimistic): title 50 -> ~20 ms a frame, Level 10 45 -> ~22 ms,
+every backdrop's animation now <= ~6 ms (was up to 17).
 
 ## Theme
 

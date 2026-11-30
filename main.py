@@ -31,6 +31,8 @@ def _use_bundled_fonts() -> None:
 
 async def run_game(max_frames: int | None = None) -> None:
     """Initialize Pygame and run the Pigeon Loss loop."""
+    if WEB:  # the browser mixes sound between frames: a big buffer (~85 ms) so it never runs dry
+        pygame.mixer.pre_init(48000, -16, 2, 4096)  # (pygame's default, 512 = 11 ms, crackles)
     pygame.init()
     pygame.display.set_caption("Pigeon Loss")
     if WEB:
