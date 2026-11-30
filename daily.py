@@ -16,11 +16,18 @@ freezing the game.
 from __future__ import annotations
 
 import random
-import statistics
 from datetime import date
 
 from graph import Graph
 from levels import Level
+
+def _median(values: list[float]) -> float:
+    """statistics.median, written out: the browser build (pygbag) has no `statistics` module and
+    would fetch an unrelated PyPI package of that name instead, which hangs the page on load."""
+    v = sorted(values)
+    mid = len(v) // 2
+    return v[mid] if len(v) % 2 else (v[mid - 1] + v[mid]) / 2
+
 
 NAMES = ["Ana", "Ben", "Cleo", "Dev", "Eli", "Fay", "Gus", "Hana", "Ivy", "Jay", "Kim", "Lou", "Max",
          "Nia", "Oz", "Pia", "Quin", "Rae", "Sam", "Tia"]
@@ -310,7 +317,7 @@ class FlightBuilder:
                 if end.value is not None:
                     self.results.append(end.value)
                 if self.runs >= BOT_RUNS:
-                    med = statistics.median(self.results) if self.results else 150
+                    med = _median(self.results) if self.results else 150
                     self.par = max(10, int(round(med * 1.15)))
 
     def finish(self) -> int:
