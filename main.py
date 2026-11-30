@@ -15,6 +15,7 @@ FPS = 60
 WEB = sys.platform == "emscripten"
 WEB_SIZE = (1600, 900)  # the browser canvas (16:9; the page scales it to fit the window)
 FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts"
+ICON = Path(__file__).resolve().parent / "assets" / "icon" / "icon.png"
 
 
 def _use_bundled_fonts() -> None:
@@ -35,6 +36,11 @@ async def run_game(max_frames: int | None = None) -> None:
         pygame.mixer.pre_init(48000, -16, 2, 4096)  # (pygame's default, 512 = 11 ms, crackles)
     pygame.init()
     pygame.display.set_caption("Pigeon Loss")
+    if not WEB:  # the window / taskbar icon (the web page uses it as its favicon instead)
+        try:
+            pygame.display.set_icon(pygame.image.load(str(ICON)))
+        except (pygame.error, FileNotFoundError):
+            pass
     if WEB:
         _use_bundled_fonts()
         screen = pygame.display.set_mode(WEB_SIZE)

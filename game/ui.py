@@ -544,6 +544,7 @@ class NetworkGameUI:
         self.over = False
         self.won_at = 0.0
         self.since_step = PIGEON_FLIGHT_SECONDS
+        self._flight_secs = PIGEON_FLIGHT_SECONDS  # this tick's flight time (set as it steps)
         # The level's entrance (title banner, the network popping in) starts once any
         # cloud wipe has uncovered it
         self.level_started = self.elapsed + (self._wipe.remaining(self.elapsed) * 0.6 if self._wipe else 0.0)
@@ -854,6 +855,7 @@ class NetworkGameUI:
             return
         hold["last"] = self.elapsed
         self.step()
+        self._flight_secs = HOLD_FLIGHT_SECONDS  # a repeat: fly fast to keep up
         if self._step_alert and not self.over:
             self._step_hold = None
             self.status_message += f"  (Stopped stepping: {self._step_alert}. Press Step again to go on.)"
@@ -1756,6 +1758,7 @@ class NetworkGameUI:
             if not node.is_down:
                 self._bump(node, 0.1)
         self.since_step = 0.0
+        self._flight_secs = PIGEON_FLIGHT_SECONDS  # (a held repeat speeds it up after; never changes mid-flight)
         fell_asleep = [n for n in awake if n.is_down]
         self.sfx.play("step")
         events: list[str] = []
@@ -5168,7 +5171,7 @@ class NetworkGameUI:
         else:
             sx, sy = self.node_pos(start, viewport)
             dx, dy = self.node_pos(dest, viewport)
-        flight = min(1.0, self.since_step / (HOLD_FLIGHT_SECONDS if self._step_hold else PIGEON_FLIGHT_SECONDS))
+        flight = min(1.0, self.since_step / self._flight_secs)
         flight = 1 - (1 - flight) ** 2.2  # a quick take-off that settles into its spot
         t = max(0.12, flight * 0.82 - index * 0.09)
         px = sx + (dx - sx) * t

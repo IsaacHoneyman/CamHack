@@ -47,7 +47,9 @@ git tag v1.1 && git push origin v1.1         # CI builds all of them and makes a
 Intel) and Linux runners; PyInstaller can't cross-compile, so each OS builds its own. The app
 is one file (a `.app` on Mac, unsigned). Packaged, best times go to the player's app-data
 folder (`scoring._save_dir`), since the app unpacks to a temp folder. README.md links the
-latest release's files. Store-page art is in `media/` (cover 630x500, 1920x1080 screenshots,
+latest release's files. The **icon** (a pigeon with its letter on a sky tile, drawn with the game's
+own sprite) is in `assets/icon/`: `icon.png` (window), `icon.ico` (Windows .exe), `icon.icns` (Mac app),
+`favicon.png` (browser tab, via pygbag's `--icon`). Store-page art is in `media/` (cover 630x500, 1920x1080 screenshots,
 `itch-description.md`), all rendered with the game's own drawing code.
 
 **Keep it fast in the browser:** per-pixel alpha blending is ~25x slower there than natively
@@ -265,7 +267,8 @@ every backdrop's animation now <= ~6 ms (was up to 17).
   GO!** pop up as the ACKs come in, and the last ACK gets an **ALL HOME!** beat (a flash and the
   words slamming onto the map) before the win card springs up (`WIN_BEAT`; its buttons wait).
 - **Hold Step** (Enter / → / the Step button) to keep stepping, a tick every 0.2 s after a short
-  delay (pigeons fly faster to keep up). It **stops by itself** when something's worth a look: a cat
+  delay (pigeons fly faster to keep up; each tick's flight time is fixed as it steps, `_flight_secs`, so
+letting go of the key never jerks pigeons back mid-flight). It **stops by itself** when something's worth a look: a cat
   lands on one of your routes, a pigeon is snatched, or someone falls asleep (the status line says
   why; press again to go on). Not in the tutorial, which counts its steps one at a time.
 - **Pigeons fly above their lane** (`_flight_lift`), climbing as they take off, with their shadow
@@ -405,6 +408,7 @@ every backdrop's animation now <= ~6 ms (was up to 17).
 | `.github/workflows/downloads.yml` | On a `v*` tag: builds Windows / macOS / Linux and makes a GitHub Release |
 | `media/` | Cover, screenshots and the itch.io description; `README.md` shows them |
 | `assets/fonts/` | DejaVu Sans Condensed (+ licence), used by the browser build |
+| `assets/icon/` | The game icon: window, Windows .exe, Mac app and browser favicon |
 | `game/models.py`, `game/level.py` | Old prototype models from the first UI version; unused |
 
 ## Ideas not yet built

@@ -41,10 +41,14 @@ def main() -> None:
         "--name", NAME, "--noconfirm", "--clean", "--windowed",
         "--onedir" if mac else "--onefile",  # a Mac app is a folder bundle anyway
         "--add-data", f"{ROOT / 'image.png'}{os.pathsep}.",  # the easter egg's picture
+        "--add-data", f"{ROOT / 'assets' / 'icon' / 'icon.png'}{os.pathsep}assets/icon",  # the window icon
         "--distpath", str(WORK / "dist"), "--workpath", str(WORK / "work"), "--specpath", str(WORK),
     ]
     if mac:
-        args += ["--osx-bundle-identifier", "io.github.camhack.pigeonloss"]
+        args += ["--osx-bundle-identifier", "io.github.camhack.pigeonloss",
+                 "--icon", str(ROOT / "assets" / "icon" / "icon.icns")]
+    elif sys.platform == "win32":
+        args += ["--icon", str(ROOT / "assets" / "icon" / "icon.ico")]  # the .exe's icon
     subprocess.check_call(args, cwd=ROOT)
 
     dist = WORK / "dist"

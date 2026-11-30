@@ -20,9 +20,9 @@ cp -r assets/fonts build/stage/assets/
 cp image.png build/stage/  # the easter egg's picture
 
 if [ "${1:-}" = "serve" ]; then
-    "$PY" -m pygbag --title "Pigeon Loss" --app_name pigeon-loss build/stage
+    "$PY" -m pygbag --title "Pigeon Loss" --icon assets/icon/favicon.png --app_name pigeon-loss build/stage
 else
-    "$PY" -m pygbag --build --archive --title "Pigeon Loss" --app_name pigeon-loss build/stage
+    "$PY" -m pygbag --build --archive --title "Pigeon Loss" --icon assets/icon/favicon.png --app_name pigeon-loss build/stage
     cp build/stage/build/web.zip build/web.zip
     echo
     echo "Built build/web.zip - upload it to itch.io (Kind of project: HTML, 'This file will be played in the browser')."
