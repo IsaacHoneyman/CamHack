@@ -2412,11 +2412,15 @@ class NetworkGameUI:
             img = None
             if photo is not None:
                 pw, ph = photo.get_size()
-                if mode == "cover":
+                if mode == "cover":  # the whole picture, full height, over a blurred zoom of itself
                     k = max(size[0] / pw, size[1] / ph)
-                    big = pygame.transform.smoothscale(photo, (int(pw * k) + 1, int(ph * k) + 1))
+                    big = pygame.transform.smoothscale(photo, (max(1, int(pw * k / 12)), max(1, int(ph * k / 12))))
+                    big = pygame.transform.smoothscale(big, (int(pw * k) + 1, int(ph * k) + 1))  # (cheap blur)
                     img = pygame.Surface(size)
                     img.blit(big, big.get_rect(center=(size[0] // 2, size[1] // 2)))
+                    fit = min(size[0] / pw, size[1] / ph)
+                    whole = pygame.transform.smoothscale(photo, (int(pw * fit), int(ph * fit)))
+                    img.blit(whole, whole.get_rect(center=(size[0] // 2, size[1] // 2)))
                     fade = pygame.Surface(size, pygame.SRCALPHA)
                     fade.fill((255, 255, 255, 70))  # keep the network readable on top
                     img.blit(fade, (0, 0))
@@ -4808,7 +4812,7 @@ class NetworkGameUI:
         if node is self.level.source:
             return f"{node.name}  ·  your pigeons leave the moment you Send, and ACKs count as they land"
         if node.is_down:
-            return f"{node.name} is asleep: pigeons flying in are lost. Awaken them (R, then click them)"
+            return f"{node.name} is asleep: pigeons sent to them now are lost. Awaken them (R, then click them)"
         if self._is_hq(node):
             role = f"{node.name}  ·  {speed}, then sends an ACK home for each message"
         else:

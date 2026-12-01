@@ -130,7 +130,9 @@ every backdrop's animation now <= ~6 ms (was up to 17).
   only a display hint for when an unacked packet counts as overdue.
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
   crashed person **keeps the pigeons they hold** (frozen, resumed after a successful reboot),
-  drops anything that arrives while down, and **stays down until a reboot pigeon fixes them**.
+  **and the pigeons already flying to them when they fell asleep** (they land and wait in the
+  queue: the player couldn't have seen it coming, `Node.slept_at`), but loses every pigeon *sent*
+  to them after that, and **stays down until a reboot pigeon fixes them**.
   Crashes are **visible**: the person shows **asleep** (closed eyes, snoring Zs, ASLEEP tag) and
   a "fell asleep" popup appears. Every level has some (level 1: 0.01 per person per tick).
 - **Halting:** `Simulation.halt(node)` holds a person for **one more step**: they still receive
@@ -235,8 +237,8 @@ every backdrop's animation now <= ~6 ms (was up to 17).
   out), **cat → reroute to save them** (a cat lands on a line just as pigeons fly into its near end;
   drag that line onto the one person who swaps it), first ACK, **pigeon count** (open the route's
   card, set it to 3, Send), **halt to save them** (a 2-tick cat lands on You's first line right as
-  those 3 wait to leave; halt You), **someone falls asleep** just ahead of those pigeons (some
-  really are lost; awaken them), **resend** (Send resends exactly the lost ones), finish (free play).
+  those 3 wait to leave; halt You), **someone falls asleep** just ahead of those pigeons (the ones
+  already flying land safely, but the next one sent is lost; awaken them), **resend** (Send resends exactly the lost ones), finish (free play).
   It is **deterministic**: no random cats or crashes on its map, the script places its cats and
   sleeper (`Simulation.place_cat` / `Simulation.crash`), the random generator is seeded, and it is
   **strict**: each lesson only allows the action it teaches (`Tutorial.blocked`, including which

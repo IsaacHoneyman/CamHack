@@ -70,8 +70,8 @@ LESSONS = [
            "instead of flying them into the cat. Then Step until the cat leaves.",
            after="Your pigeons waited safely and the cat's gone. Step (Enter) to carry on."),
     Lesson("crash", "{crashed} fell asleep!",
-           "{crashed} fell asleep just as your pigeons fly towards them. A sleeper keeps what they "
-           "hold but drops every new pigeon that flies in. Press R (or Awaken), then click "
+           "{crashed} fell asleep. A sleeper keeps what they hold (and any pigeons already flying "
+           "to them), but every pigeon sent to them from now on is lost. Press R (or Awaken), then click "
            "{crashed}: a wake-up pigeon flies down your route to wake them.",
            after="{crashed} is awake again, but {lost} pigeon{lost_s} flew in while they slept and "
                  "{lost_was} lost. Step (Enter) to carry on."),
@@ -388,7 +388,8 @@ class Tutorial:
 
     def _pick_sleeper(self, route):
         """Someone on the route, at least two people from You, with pigeons flying into
-        them now: they're lost before any wake-up pigeon can get there."""
+        them now: those land safely, but the next ones sent after them are lost before
+        any wake-up pigeon can get there."""
         relays = [(i, n) for i, n in enumerate(route) if 2 <= i < len(route) - 1]
         for i, n in relays:
             if self._incoming(n, route[i - 1]):

@@ -18,9 +18,11 @@ Flow of a game:
           hold, which carry on once they're back up,
        b. packets on edges arrive. A cat sitting on a link snatches up to
           `cat_appetite` of the pigeons crossing it. Reboot pigeons are handled
-          first: one reaching its target always reboots them. Any other pigeon
-          (including a reboot pigeon passing through) reaching a person who is
-          down is lost,
+          first: one reaching its target always reboots them. Pigeons that were
+          already flying to someone when they fell asleep land safely and wait in
+          their queue (the player couldn't have seen it coming); any pigeon that
+          set off towards a person after they fell asleep (including a reboot
+          pigeon passing through) is lost,
        c. every person works on their current batch,
        d. every person pushes finished packets onto edges, up to each edge's
           per-tick capacity; the rest wait. A person the player has halted (see
@@ -139,6 +141,7 @@ class Simulation:
         self.crashes += 1
         for packet in node.crash():
             self._lose(packet)
+        node.slept_at = self.tick + 1  # pigeons flying to them now land safely next step
 
     def is_dest(self, node: Node) -> bool:
         return node in self.dests
@@ -332,7 +335,11 @@ class Simulation:
                 continue
             if node.is_down:
                 node.stuck_count += 1  # looks like it's piling up in their queue
-                self._lose(packet)
+                if node.slept_at == self.tick:  # already flying when they fell asleep: kept
+                    self.trips[packet].hop += 1
+                    node.receive(packet)  # waits in their queue until they're woken
+                else:
+                    self._lose(packet)
                 continue
             self.trips[packet].hop += 1
             if node is self.source:
@@ -429,12 +436,12 @@ class Simulation:
                 node.recover()
             self.reboot_results.append(node)
             return
-        if node.is_down:
+        if node.is_down and node.slept_at != self.tick:
             node.stuck_count += 1
             self._lose(packet)
             return
         trip.hop += 1
-        node.outbox.appendleft(packet)
+        node.outbox.appendleft(packet)  # (asleep, but it was already flying: it waits for them)
 
     def _update_nodes(self) -> None:
         for node in self.graph.nodes.values():
@@ -444,3 +451,4 @@ class Simulation:
                 self.crashes += 1
                 for packet in node.crash():
                     self._lose(packet)
+                node.slept_at = self.tick  # this tick's arrivals were already flying: they land
