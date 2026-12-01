@@ -130,9 +130,9 @@ every backdrop's animation now <= ~6 ms (was up to 17).
   only a display hint for when an unacked packet counts as overdue.
 - **Crashes:** each tick a person (not source/destination) has `crash_chance` of crashing. A
   crashed person **keeps the pigeons they hold** (frozen, resumed after a successful reboot),
-  **and the pigeons already flying to them when they fell asleep** (they land and wait in the
-  queue: the player couldn't have seen it coming, `Node.slept_at`), but loses every pigeon *sent*
-  to them after that, and **stays down until a reboot pigeon fixes them**.
+  **and every pigeon already flying to them when they first show as asleep** (they land and wait in
+  the queue: the player couldn't have seen it coming, `Node.slept_at`; that includes ones sent
+  later in the same step they crashed), but loses every pigeon *sent* to them after that, and **stays down until a reboot pigeon fixes them**.
   Crashes are **visible**: the person shows **asleep** (closed eyes, snoring Zs, ASLEEP tag) and
   a "fell asleep" popup appears. Every level has some (level 1: 0.01 per person per tick).
 - **Halting:** `Simulation.halt(node)` holds a person for **one more step**: they still receive

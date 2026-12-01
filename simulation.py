@@ -335,7 +335,7 @@ class Simulation:
                 continue
             if node.is_down:
                 node.stuck_count += 1  # looks like it's piling up in their queue
-                if node.slept_at == self.tick:  # already flying when they fell asleep: kept
+                if self.tick <= node.slept_at:  # already flying when they showed as asleep: kept
                     self.trips[packet].hop += 1
                     node.receive(packet)  # waits in their queue until they're woken
                 else:
@@ -436,7 +436,7 @@ class Simulation:
                 node.recover()
             self.reboot_results.append(node)
             return
-        if node.is_down and node.slept_at != self.tick:
+        if node.is_down and self.tick > node.slept_at:
             node.stuck_count += 1
             self._lose(packet)
             return
@@ -451,4 +451,6 @@ class Simulation:
                 self.crashes += 1
                 for packet in node.crash():
                     self._lose(packet)
-                node.slept_at = self.tick  # this tick's arrivals were already flying: they land
+                # Everything landing this tick or next was already flying (or set off later in
+                # this same step) before the player could see them asleep: it all lands safely.
+                node.slept_at = self.tick + 1

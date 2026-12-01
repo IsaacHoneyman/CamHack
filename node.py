@@ -38,7 +38,7 @@ class Node:
         # them "buffering" exactly like a busy person (the player can't tell which).
         self.stuck_count = 0         # packets they held at the crash + ones that arrived since
         self.stuck_frac = 0.0        # batch progress frozen at the moment of the crash
-        self.slept_at = -1           # the tick whose arrivals still land safely (already flying at the crash)
+        self.slept_at = -1           # arrivals up to this tick still land (already flying when they showed asleep)
 
         self.inbox: deque[Packet] = deque()
         self.processing: list[Packet] = []
